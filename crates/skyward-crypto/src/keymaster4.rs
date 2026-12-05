@@ -46,6 +46,16 @@ const ABORT: u32 = 19;
 const OK: i32 = 0;
 const KEY_REQUIRES_UPGRADE: i32 = -62;
 
+/// On a phone with no AIDL KeyMint HAL, keystore2 speaks Keymaster 4.0
+/// through its km_compat wrapper. That wrapper puts this marker and one
+/// byte saying which device made the key in front of the HAL's own blob.
+/// AOSP's km_compat.cpp keeps `kKeyBlobMagic` and `kKeyBlobPrefixSize = 8`,
+/// and strips the prefix in KeyMintDevice::beginInternal just before it
+/// calls the HAL. vold stores the *prefixed* blob in the key directory,
+/// so a recovery that calls the HAL itself has to strip it too.
+const KM_COMPAT_MAGIC: &[u8] = b"pKMblob";
+const KM_COMPAT_PREFIX_BYTES: usize = 8;
+
 // Keymaster's own tag space, shared unchanged with KeyMint.
 const TAG_PURPOSE: i32 = 536_870_913;
 const TAG_BLOCK_MODE: i32 = 536_870_916;
@@ -108,7 +118,8 @@ impl<'a> Older<'a> {
 
     /// What a key may be used for. The two lists the service answers are
     /// read as the tag and the number or length that came with each.
-    pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+    pub fn authorizations(&self, stored: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        let key_blob = hal_blob(stored)?;
         let mut call = Message::call(INTERFACE);
         bytes(&mut call, key_blob);
         bytes(&mut call, app_id);
@@ -134,7 +145,8 @@ impl<'a> Older<'a> {
     /// key made under an older build is renewed first, as the newer
     /// service's keys are. A key guarded by a screen lock takes the note
     /// the secure world wrote when it was answered.
-    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+    pub fn gcm_decrypt(&self, stored: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        let key_blob = hal_blob(stored)?;
         let operation = match self.begin(key_blob, app_id, nonce, note) {
             Ok(operation) => operation,
             Err(e) if status::refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
@@ -150,7 +162,8 @@ impl<'a> Older<'a> {
 
     /// Whether the secure world will unwrap the key at all: a decryption
     /// opened on it under a nonce of nothing, then dropped again.
-    pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+    pub fn usable(&self, stored: &[u8], app_id: &[u8]) -> Result<()> {
+        let key_blob = hal_blob(stored)?;
         let operation = self.begin(key_blob, app_id, &[0; NONCE_BYTES], None)?;
         self.abort(operation)
     }
@@ -278,6 +291,31 @@ impl<'a> Older<'a> {
         let (token, embedded) = auth_token(note);
         full.structure(token, embedded);
         eprintln!("  the decryption as sent carries {} object structs ({} offsets): {}", full.object_count(), full.address_count(), full.describe());
+    }
+}
+
+/// The blob as the hardware service itself reads it. A blob written by
+/// an older system has no prefix and is used as it stands.
+fn hal_blob(stored: &[u8]) -> Result<&[u8]> {
+    let Some(after_magic) = stored.strip_prefix(KM_COMPAT_MAGIC) else {
+        return Ok(stored);
+    };
+    if stored.len() < KM_COMPAT_PREFIX_BYTES {
+        return Ok(stored);
+    }
+    let kind = after_magic[0];
+    let bare = &after_magic[1..];
+    match kind {
+        0 => {
+            eprintln!(
+                "the key blob carries keystore2's km_compat marker: {} bytes, {} for the key hardware",
+                stored.len(),
+                bare.len()
+            );
+            Ok(bare)
+        }
+        1 => bail!("the key was made by keystore2's software KeyMint, which the phone's key hardware cannot open"),
+        _ => Ok(stored),
     }
 }
 
@@ -432,4 +470,32 @@ fn empty_verification_token() -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
     // Both vecs stay null pointers in the structure; each still has a
     // null child object written among the values.
     (vec![0; VERIFICATION_TOKEN_BYTES], vec![(16, Vec::new()), (40, Vec::new())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blob_keystore2_wrapped_keeps_only_the_hardware_blob() {
+        let bare = vec![0xA5; 416];
+        let mut stored = KM_COMPAT_MAGIC.to_vec();
+        stored.push(0);
+        stored.extend_from_slice(&bare);
+        assert_eq!(hal_blob(&stored).unwrap(), bare.as_slice());
+    }
+
+    #[test]
+    fn a_blob_without_the_marker_is_used_as_it_stands() {
+        let bare = vec![0x5A; 424];
+        assert_eq!(hal_blob(&bare).unwrap(), bare.as_slice());
+    }
+
+    #[test]
+    fn a_marker_for_software_keymint_is_not_given_to_the_hardware() {
+        let mut stored = KM_COMPAT_MAGIC.to_vec();
+        stored.push(1);
+        stored.extend_from_slice(&[7; 100]);
+        assert!(hal_blob(&stored).is_err());
+    }
 }
