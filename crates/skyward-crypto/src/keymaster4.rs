@@ -295,7 +295,9 @@ fn key_parameters(out: &[u8], header: usize) -> Result<Vec<(i32, i64)>> {
         bail!("the service answered {count} key parameters");
     }
     let raw = unsafe { std::slice::from_raw_parts(at as *const u8, count * PARAMETER_BYTES) };
-    for p in raw.chunks_exact(PARAMETER_BYTES) {
+    // The answer holds a whole number of thirty-two-byte parameters, so
+    // as_chunks gives each of them with no tail to step over.
+    for p in raw.as_chunks::<PARAMETER_BYTES>().0 {
         let tag = i32::from_le_bytes(p[0..4].try_into().expect("four bytes"));
         let integer = u64::from_le_bytes(p[8..16].try_into().expect("eight bytes"));
         let blob = u32::from_le_bytes(p[24..28].try_into().expect("four bytes"));
