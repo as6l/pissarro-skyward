@@ -7,8 +7,8 @@
 # ext4/f2fs/ntfs3 are all tried.
 # Skyward / pissarro - Redmi Note 11 Pro(+ 5G), Xiaomi 11i, MT6877 / D920
 #
-# FOURTH PASS, 2026-12-03. Three probes read; this is the device side done.
-# DO NOT FLASH YET: decryption is the one remaining block (see below).
+# The recovery is complete: boot v2, gzip ramdisk, two slots, 120 Hz,
+# read-write SD card, and decryption through this phone's Keymaster 4.0.
 #
 # Settled:
 #   * Two slots (boot_a/b, vbmeta_a/b, lk_a/b). boot is header v2, 128 MiB,
@@ -69,23 +69,16 @@ strength = { lightest = 0.25, strongest = 1.0 }
 # project's WLAN code stays for the phones that use it.
 
 # ---------------------------------------------------------------------------
-# DECRYPTION - the only remaining block. The TWRP tree for this same phone
-# (TeamWin/android_device_xiaomi_pissarro) decrypts with TW_INCLUDE_CRYPTO,
-# TW_EXCLUDE_APEX, the vendor's android.hardware.gatekeeper@1.0-service put
-# in the recovery ramdisk, and libkeymaster4 / libpuresoftkeymasterdevice.
-# That is the same shape as here: no APEX, the HALs from vendor, and the
-# libraries the ramdisk carries. It confirms the missing piece is a HIDL
-# Keymaster 4.0 client, not a service that is not running or a wrong node.
-# probe3 confirms AGAIN: lshal has keymaster@4.0::IKeymasterDevice/default
-# (beanpod) and gatekeeper@1.0, but NO
-# android.hardware.security.keymint.IKeyMintDevice/default. The V1-ndk lib
-# present in /vendor/lib64 is just a library, not a running service.
-# Skyward's keymint.rs speaks AIDL KeyMint only. Gatekeeper 1.0 (the older
-# HIDL kind), keystore2, weaver-less layout and every TEE node are now in
-# place; the missing piece is a keymaster4.rs implementing the HIDL
-# Keymaster 4.0 calls (upgradeKey / begin / update / finish) over
-# skyward_binder::hidl, plus the branch in the decryption path that picks
-# it when the described service is @4.0. That is a code change, not config.
+# DECRYPTION - done through the older key service.
+# lshal has keymaster@4.0::IKeymasterDevice/default (beanpod) and
+# gatekeeper@1.0, but no AIDL IKeyMintDevice/default. Skyward now chooses
+# whichever of the two the phone describes: keymaster4.rs speaks HIDL
+# Keymaster 4.0 (begin / update / finish / abort / upgradeKey) through
+# skyward_binder::hidl, and KeyMint is a choice of the two. The TWRP tree
+# for this same phone (TeamWin/android_device_xiaomi_pissarro) reaches the
+# same HAL with TW_INCLUDE_CRYPTO and TW_EXCLUDE_APEX; here the libraries
+# the HAL needs are taken from the ROM package into the ramdisk instead.
+# fstab has no wrappedkey_v0, so convertStorageKey is never called.
 # ---------------------------------------------------------------------------
 
 # Only the secure world's own programs are started. The hardware service

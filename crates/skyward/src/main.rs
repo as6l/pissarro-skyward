@@ -372,7 +372,8 @@ fn main() -> Result<()> {
         #[cfg(target_os = "android")]
         Cmd::Keymint { key, alias } => {
             let binder = skyward_binder::driver::Binder::open()?;
-            let service = skyward_crypto::keymint::KeyMint::open(&binder)?;
+            let hardware = skyward_binder::driver::Binder::hardware().ok();
+            let service = skyward_crypto::keymint::KeyMint::open(&binder, hardware.as_ref())?;
             let hw = service.hardware()?;
             println!("keymint {} version {} at security level {} by {}", hw.name, hw.version, hw.security_level, hw.author);
             if let Some(alias) = alias {
@@ -432,10 +433,11 @@ fn main() -> Result<()> {
         Cmd::Data { credential, close: false } => {
             use skyward_crypto::data;
             let binder = skyward_binder::driver::Binder::open()?;
+            let hardware = skyward_binder::driver::Binder::hardware().ok();
             // A partition the phone's table has encrypted in no way opens
             // with no key service.
             let service = match data::keyed()? {
-                true => Some(skyward_crypto::keymint::KeyMint::open(&binder)?),
+                true => Some(skyward_crypto::keymint::KeyMint::open(&binder, hardware.as_ref())?),
                 false => None,
             };
             let opening = data::open_without_credential(service.as_ref())?;

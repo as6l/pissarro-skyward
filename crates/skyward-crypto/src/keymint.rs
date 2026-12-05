@@ -120,17 +120,26 @@ pub struct Hardware {
     pub author: String,
 }
 
-/// The phone's key service, as this program talks to it.
-pub struct KeyMint<'a> {
+/// The newer kind of key service, as this program talks to it.
+pub struct Newer<'a> {
     device: Handle<'a>,
 }
 
-impl<'a> KeyMint<'a> {
-    /// Reach the running key service, or say that none is.
-    pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
+/// The phone's key service: the newer AIDL one where the phone describes
+/// it, or the older Keymaster 4.0 one where it does not. Both unwrap the
+/// same keys, so the rest of the recovery asks for one without saying
+/// which kind this phone has.
+pub enum KeyMint<'a> {
+    Newer(Newer<'a>),
+    Older(crate::keymaster4::Older<'a>),
+}
+
+impl<'a> Newer<'a> {
+    /// Reach the newer service where the phone describes one.
+    fn opened(binder: &'a Binder) -> Result<Newer<'a>> {
         let device = service::find(binder, SERVICE)?
             .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
-        Ok(KeyMint { device })
+        Ok(Newer { device })
     }
 
     pub fn hardware(&self) -> Result<Hardware> {
@@ -335,5 +344,57 @@ impl<'a> KeyMint<'a> {
     pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
         let operation = self.begin(key_blob, app_id, &[0; NONCE_BYTES], None)?;
         self.abort(&operation)
+    }
+}
+
+
+impl<'a> KeyMint<'a> {
+    /// Reach whichever key service this phone has. `hardware` is the
+    /// second binder, the one the older services register with; a phone
+    /// that describes the newer one never has to open it.
+    pub fn open(binder: &'a Binder, hardware: Option<&'a Binder>) -> Result<KeyMint<'a>> {
+        if service::declared(binder, SERVICE)? {
+            return Ok(KeyMint::Newer(Newer::opened(binder)?));
+        }
+        let hardware = hardware.context("the phone describes no newer key service, and its hardware service directory was not reached")?;
+        let device = skyward_binder::hidl::find(hardware, crate::keymaster4::HARDWARE_SERVICE, crate::keymaster4::INSTANCE)?
+            .with_context(|| format!("{} is not running; the phone's key service has to be started first", crate::keymaster4::SERVICE))?;
+        Ok(KeyMint::Older(crate::keymaster4::Older::new(device)))
+    }
+
+    pub fn hardware(&self) -> Result<Hardware> {
+        match self {
+            KeyMint::Newer(service) => service.hardware(),
+            KeyMint::Older(service) => service.hardware(),
+        }
+    }
+
+    pub fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            KeyMint::Newer(service) => service.ephemeral_storage_key(key),
+            KeyMint::Older(service) => service.ephemeral_storage_key(key),
+        }
+    }
+
+    pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        match self {
+            KeyMint::Newer(service) => service.authorizations(key_blob, app_id),
+            KeyMint::Older(service) => service.authorizations(key_blob, app_id),
+        }
+    }
+
+    pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+        match self {
+            KeyMint::Newer(service) => service.usable(key_blob, app_id),
+            KeyMint::Older(service) => service.usable(key_blob, app_id),
+        }
+    }
+
+    /// Undo an AES-GCM encryption the key service did with `key_blob`.
+    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        match self {
+            KeyMint::Newer(service) => service.gcm_decrypt(key_blob, app_id, nonce, body, note),
+            KeyMint::Older(service) => service.gcm_decrypt(key_blob, app_id, nonce, body, note),
+        }
     }
 }
