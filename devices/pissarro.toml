@@ -128,15 +128,20 @@ ready_hardware_service = "android.hidl.manager@1.2::IServiceManager/default"
 [[service]]
 path = "/vendor/bin/hw/android.hardware.keymaster@4.0-service.beanpod"
 libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
-user = "system"
-groups = ["system", "drmrpc"]
+# TWRP's init.recovery.mt6877.rc runs this one as root with group root
+# drmrpc; it has to reach the Microtrust TEE and RPMB nodes. It is also
+# oneshot there, but a HIDL HAL that stays registered is what Skyward's
+# services.rs supervises, so it is left running here.
+user = "root"
+groups = ["root", "drmrpc"]
 ready_hardware_service = "android.hardware.keymaster@4.0::IKeymasterDevice/default"
 
 [[service]]
 path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
 libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
-user = "system"
-groups = ["system"]
+# TWRP's gatekeeper-1-0 is user root / group root too.
+user = "root"
+groups = ["root"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 
 # Boot control is NOT listed here: skyward-programs reads the installed

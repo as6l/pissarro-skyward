@@ -64,6 +64,30 @@ impl Message {
         self.data.extend_from_slice(&v.to_le_bytes());
     }
 
+    /// How many buffers a call carries, as the driver is told.
+    pub fn address_count(&self) -> usize {
+        self.addresses.len()
+    }
+
+    /// A short account of each buffer a call carries, for a log that has
+    /// to say why the far side refused to read one. Each entry is its
+    /// flags, its length, and the buffer and byte offset it sits inside.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        for (i, at) in self.addresses.iter().enumerate() {
+            let o = *at as usize;
+            if o + ADDRESS_BYTES > self.data.len() {
+                break;
+            }
+            let flags = u32::from_le_bytes(self.data[o + 4..o + 8].try_into().expect("four bytes"));
+            let length = u64::from_le_bytes(self.data[o + 16..o + 24].try_into().expect("eight bytes"));
+            let parent = u64::from_le_bytes(self.data[o + 24..o + 32].try_into().expect("eight bytes"));
+            let offset = u64::from_le_bytes(self.data[o + 32..o + 40].try_into().expect("eight bytes"));
+            parts.push(format!("#{i}:{flags}/{length}/parent{parent}+{offset}"));
+        }
+        parts.join(", ")
+    }
+
     /// A run of bytes: the frame that says where they are, then an address
     /// for the bytes themselves.
     pub fn bytes(&mut self, value: &[u8]) {
@@ -181,6 +205,12 @@ impl Message {
     /// offset of that pointer inside it. The answer is which address this
     /// is, for the ones pointing inside it to name.
     fn address(&mut self, at: u64, length: usize, parent: Option<(usize, usize)>) -> usize {
+        // The driver reads an object as a structure with 64-bit fields in
+        // it. Put each one on an eight-byte boundary; the offsets told to
+        // the driver say where it is, so padding between them is safe.
+        while !self.data.len().is_multiple_of(WORD as usize) {
+            self.data.push(0);
+        }
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());

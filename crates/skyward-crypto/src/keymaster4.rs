@@ -163,7 +163,18 @@ impl<'a> Older<'a> {
         call.vec_of(params, PARAMETER_BYTES, blobs);
         let (token, embedded) = auth_token(note);
         call.structure(token, embedded);
-        let reply = self.device.transact(BEGIN, &call).context("start a decryption")?;
+        let reply = match self.device.transact(BEGIN, &call) {
+            Ok(reply) => reply,
+            Err(e) => {
+                // A refusal with TF_STATUS_CODE comes from libhwbinder
+                // while it reads the request, before the key service runs
+                // the method at all. Say what was sent and try two smaller
+                // calls, so one log tells which part of the shape is wrong.
+                eprintln!("the key service's decryption was refused before it ran: {e:#}");
+                self.diagnose(key_blob, app_id, nonce, note);
+                return Err(e).context("start a decryption");
+            }
+        };
         let mut read = Answer::new(reply.bytes());
         let out = checked(&mut read)
             .context("start a decryption")?
@@ -229,6 +240,44 @@ impl<'a> Older<'a> {
         let mut read = Answer::new(reply.bytes());
         checked(&mut read).context("drop the decryption")?;
         Ok(())
+    }
+
+    /// Where a driver-level refusal came from. Three calls are compared:
+    /// one carrying no buffers at all, a decryption carrying none of the
+    /// key parameters, and the decryption as it was actually sent. AOSP's
+    /// Parcel::verifyBufferObject refuses a buffer whose length, flags,
+    /// parent, or parent offset does not match what the generated reader
+    /// expects, and returns -22 without the method ever running.
+    fn diagnose(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) {
+        let plain = Message::call(INTERFACE);
+        match self.device.transact(GET_HARDWARE_INFO, &plain) {
+            Ok(reply) => eprintln!("  a call carrying no buffers: answered {} bytes", reply.bytes().len()),
+            Err(e) => eprintln!("  a call carrying no buffers: {e:#}"),
+        }
+
+        let mut minimal = Message::call(INTERFACE);
+        minimal.u32(PURPOSE_DECRYPT as u32);
+        bytes(&mut minimal, key_blob);
+        minimal.empty_vec();
+        let (token, embedded) = auth_token(note);
+        minimal.structure(token, embedded);
+        eprintln!("  a decryption with no parameters carries {} buffers: {}", minimal.address_count(), minimal.describe());
+        match self.device.transact(BEGIN, &minimal) {
+            Ok(reply) => {
+                let b = reply.bytes();
+                eprintln!("  a decryption with no parameters: answered {} bytes, opening {:?}", b.len(), &b[..b.len().min(16)]);
+            }
+            Err(e) => eprintln!("  a decryption with no parameters: {e:#}"),
+        }
+
+        let mut full = Message::call(INTERFACE);
+        full.u32(PURPOSE_DECRYPT as u32);
+        bytes(&mut full, key_blob);
+        let (params, blobs) = gcm_params(app_id, nonce);
+        full.vec_of(params, PARAMETER_BYTES, blobs);
+        let (token, embedded) = auth_token(note);
+        full.structure(token, embedded);
+        eprintln!("  the decryption as sent carries {} buffers: {}", full.address_count(), full.describe());
     }
 }
 
