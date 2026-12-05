@@ -261,7 +261,7 @@ impl<'a> Older<'a> {
         minimal.empty_vec();
         let (token, embedded) = auth_token(note);
         minimal.structure(token, embedded);
-        eprintln!("  a decryption with no parameters carries {} buffers: {}", minimal.address_count(), minimal.describe());
+        eprintln!("  a decryption with no parameters carries {} object structs ({} offsets): {}", minimal.object_count(), minimal.address_count(), minimal.describe());
         match self.device.transact(BEGIN, &minimal) {
             Ok(reply) => {
                 let b = reply.bytes();
@@ -277,7 +277,7 @@ impl<'a> Older<'a> {
         full.vec_of(params, PARAMETER_BYTES, blobs);
         let (token, embedded) = auth_token(note);
         full.structure(token, embedded);
-        eprintln!("  the decryption as sent carries {} buffers: {}", full.address_count(), full.describe());
+        eprintln!("  the decryption as sent carries {} object structs ({} offsets): {}", full.object_count(), full.address_count(), full.describe());
     }
 }
 
@@ -370,13 +370,17 @@ fn bytes(call: &mut Message, data: &[u8]) {
 /// their pointers can be put in place by `vec_of`.
 fn parameter(elements: &mut Vec<u8>, blobs: &mut Vec<(usize, Vec<u8>)>, tag: i32, integer: i32, blob: Option<&[u8]>) {
     let at = elements.len();
+    let (count, data) = match blob {
+        Some(value) => (value.len() as u32, value.to_vec()),
+        None => (0, Vec::new()),
+    };
     let mut p = vec![0u8; PARAMETER_BYTES];
     p[0..4].copy_from_slice(&tag.to_le_bytes());
     p[8..12].copy_from_slice(&integer.to_le_bytes());
-    if let Some(data) = blob {
-        p[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        blobs.push((at + 16, data.to_vec()));
-    }
+    p[24..28].copy_from_slice(&count.to_le_bytes());
+    // Even an empty blob is a hidl_vec: the generated writer puts a
+    // null child object among the values for it.
+    blobs.push((at + 16, data));
     elements.extend_from_slice(&p);
 }
 
@@ -409,16 +413,15 @@ fn auth_token(note: Option<&Token>) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
         token[16..24].copy_from_slice(&(n.authenticator as u64).to_le_bytes());
         token[24..28].copy_from_slice(&n.kind.to_le_bytes());
         token[32..40].copy_from_slice(&(n.when as u64).to_le_bytes());
-        token[48..52].copy_from_slice(&(n.mac.len() as u32).to_le_bytes());
     }
-    // The mac is a vec embedded in the token. Where there is no note it
-    // stays a null pointer in the structure, with no buffer object of
-    // its own behind it.
-    if let Some(n) = note
-        && !n.mac.is_empty()
-    {
-        embedded.push((40, n.mac.clone()));
-    }
+    let mac = match note {
+        Some(n) => n.mac.clone(),
+        None => Vec::new(),
+    };
+    // The mac is a vec embedded in the token. Where it is empty the
+    // generated writer still puts a null child object among the values.
+    token[48..52].copy_from_slice(&(mac.len() as u32).to_le_bytes());
+    embedded.push((40, mac));
     (token, embedded)
 }
 
@@ -426,7 +429,7 @@ fn auth_token(note: Option<&Token>) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
 /// none where a key is not guarded by a time-bound authorisation, but the
 /// interface still takes the structure and its two embedded buffers.
 fn empty_verification_token() -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
-    // Both vecs stay null pointers in the structure, so neither has a
-    // buffer object of its own.
-    (vec![0; VERIFICATION_TOKEN_BYTES], Vec::new())
+    // Both vecs stay null pointers in the structure; each still has a
+    // null child object written among the values.
+    (vec![0; VERIFICATION_TOKEN_BYTES], vec![(16, Vec::new()), (40, Vec::new())])
 }
