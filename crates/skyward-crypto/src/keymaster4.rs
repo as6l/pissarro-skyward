@@ -195,13 +195,12 @@ impl<'a> Older<'a> {
             read.vec().context("read the parameters the key service sent back")?;
             read.u64().context("read the operation the key service opened")
         })()
-        .map_err(|e| {
+        .inspect_err(|_| {
             eprintln!(
                 "the key service's begin answered {} bytes, starting {:02x?}",
                 raw.len(),
                 &raw[..raw.len().min(96)]
             );
-            e
         })?;
         eprintln!("the key service opened decryption operation {operation}");
         Ok(operation)
