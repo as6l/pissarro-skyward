@@ -123,11 +123,11 @@ impl Message {
         let (elements, held) = self.embed(elements, children);
         let count = elements.len() / stride;
         if count == 0 {
-            // An empty vec is still two buffer objects, as the phone's
-            // own libraries write it: the header, and a zero-length
-            // buffer embedded in it. Writing only one leaves the far
-            // side's offsets out of step with the values that follow.
-            self.framed(0, 0, 0);
+            // An empty vec is only its header object. Its pointer is
+            // null, so there is no buffer to embed, and writing one
+            // anyway leaves an object the far side does not read, which
+            // puts the objects that follow out of step.
+            self.address(self.keep(vec![0u8; FRAME_BYTES]), FRAME_BYTES, None);
             return;
         }
         let at = self.keep(elements.clone());
@@ -144,11 +144,11 @@ impl Message {
         }
     }
 
-    /// A vec with nothing in it, written where a method takes one. Both
-    /// buffer objects are written, with the pointer, the count and the
-    /// length all zero, as an empty hidl_vec is laid out on the wire.
+    /// A vec with nothing in it, written where a method takes one. Only
+    /// its header object is written: a null pointer and a count of zero,
+    /// with no buffer embedded in it.
     pub fn empty_vec(&mut self) {
-        self.framed(0, 0, 0);
+        self.address(self.keep(vec![0u8; FRAME_BYTES]), FRAME_BYTES, None);
     }
 
     /// Put the address of each child buffer into the pointer field of the
@@ -156,11 +156,15 @@ impl Message {
     fn embed(&mut self, mut bytes: Vec<u8>, children: Vec<(usize, Vec<u8>)>) -> (Vec<u8>, Vec<(usize, u64, usize)>) {
         let mut held = Vec::with_capacity(children.len());
         for (offset, data) in children {
+            if data.is_empty() {
+                // A null pointer in the structure has no buffer behind
+                // it, and the far side reads no object for it. Writing
+                // a zero-length one anyway leaves every object that
+                // follows out of step.
+                continue;
+            }
             let length = data.len();
-            // An empty vec inside a structure still has a zero-length
-            // buffer object of its own; its pointer is null, as the
-            // phone's own libraries leave it.
-            let at = if data.is_empty() { 0 } else { self.keep(data) };
+            let at = self.keep(data);
             if offset + 8 <= bytes.len() {
                 bytes[offset..offset + 8].copy_from_slice(&at.to_le_bytes());
             }
@@ -471,16 +475,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_vec_still_writes_its_two_addresses() {
+    fn an_empty_vec_writes_only_its_header() {
         let mut m = Message::call("a.b@1.0::IC");
         m.empty_vec();
         let parts = written(&m);
-        assert_eq!(parts.len(), 2, "the header, then the zero-length buffer inside it");
+        assert_eq!(parts.len(), 1, "a null pointer has no buffer behind it");
         assert_eq!(parts[0].2.len(), FRAME_BYTES);
         assert_eq!(&parts[0].2[..12], &[0; 12], "a null pointer and a count of nothing");
-        assert_eq!(parts[1].0, INSIDE_ANOTHER, "the second sits inside the header");
-        assert_eq!(parts[1].1, 0, "inside the first address of the call");
-        assert!(parts[1].2.is_empty(), "it holds no bytes");
+        assert_eq!(parts[0].0, 0, "it sits inside nothing");
     }
 
     #[test]

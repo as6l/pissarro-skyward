@@ -362,9 +362,14 @@ fn auth_token(note: Option<&Token>) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
         token[32..40].copy_from_slice(&(n.when as u64).to_le_bytes());
         token[48..52].copy_from_slice(&(n.mac.len() as u32).to_le_bytes());
     }
-    // The mac is a vec embedded in the token. Even where it is empty, the
-    // interface's writer leaves a zero-length buffer object for it.
-    embedded.push((40, note.map_or(Vec::new(), |n| n.mac.clone())));
+    // The mac is a vec embedded in the token. Where there is no note it
+    // stays a null pointer in the structure, with no buffer object of
+    // its own behind it.
+    if let Some(n) = note {
+        if !n.mac.is_empty() {
+            embedded.push((40, n.mac.clone()));
+        }
+    }
     (token, embedded)
 }
 
@@ -372,5 +377,7 @@ fn auth_token(note: Option<&Token>) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
 /// none where a key is not guarded by a time-bound authorisation, but the
 /// interface still takes the structure and its two embedded buffers.
 fn empty_verification_token() -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
-    (vec![0; VERIFICATION_TOKEN_BYTES], vec![(16, Vec::new()), (40, Vec::new())])
+    // Both vecs stay null pointers in the structure, so neither has a
+    // buffer object of its own.
+    (vec![0; VERIFICATION_TOKEN_BYTES], Vec::new())
 }
