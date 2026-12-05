@@ -61,9 +61,16 @@ impl Kept {
     }
 
     /// Write this recovery into the recovery partitions of `slots` and read
-    /// each back; `progress` hears the bytes so far, of all.
+    /// each back; `progress` hears the bytes so far, of all. A phone whose
+    /// recovery rides in boot keeps its kernel there too: an install has
+    /// just put a newer one in the slot that starts next, so only this
+    /// recovery's ramdisk goes into that image, not the whole older one.
     pub fn write(&self, slots: &[Slot], progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
         let devices: Vec<PathBuf> = slots.iter().map(|&slot| image::device(&self.dir, &self.partition, slot)).collect();
+        #[cfg(target_os = "android")]
+        if self.partition == "boot" {
+            return crate::magiskboot::write_back(&self.image, &devices, progress);
+        }
         image::flash(&mut Cursor::new(&self.image), self.image.len() as u64, &devices, progress)
     }
 }

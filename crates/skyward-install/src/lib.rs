@@ -20,6 +20,8 @@ pub mod wipe;
 #[cfg(target_os = "android")]
 mod ffs;
 #[cfg(target_os = "android")]
+mod magiskboot;
+#[cfg(target_os = "android")]
 mod run;
 
 pub use image::{Filesystem, ImageKind, Place, Ramdisk, Target};

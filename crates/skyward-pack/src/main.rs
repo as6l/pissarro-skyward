@@ -401,11 +401,15 @@ fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[Strin
     }
     rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
     for extra in add {
-        let (name, path) = extra.split_once('=').with_context(|| format!("{extra} is not NAME=PATH"))?;
-        ensure!(name.starts_with('/') && !name.ends_with('/'), "{name} is not a file's path in the ramdisk");
+        let (given, path) = extra.split_once('=').with_context(|| format!("{extra} is not NAME=PATH"))?;
+        ensure!(given.starts_with('/') && !given.ends_with('/'), "{given} is not a file's path in the ramdisk");
+        // The archive keeps paths without the leading slash, as the stock
+        // ramdisk does; a program in a bin folder has to be runnable.
+        let name = given.trim_start_matches('/');
+        let mode = if name.starts_with("system/bin/") || name.starts_with("sbin/") { 0o755 } else { 0o644 };
         // A device may give a file the stock ramdisk already points at,
         // a link into a bundle among them; what it gives takes its place.
-        rd.put(name, 0o644, read(Path::new(path))?)?;
+        rd.put(name, mode, read(Path::new(path))?)?;
     }
     // On an unlocked device adbd keeps root when ro.secure is 0 and lets any
     // computer in without authorization when ro.adb.secure is 0; init lets a
