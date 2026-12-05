@@ -23,8 +23,12 @@ use std::time::{Duration, Instant};
 /// before it is started again.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
-/// How long a program gets to become what it says it will be.
-const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a program gets to become what it says it will be. Several
+/// programs are started in order, and one that will never register used to
+/// hold the pages up for twenty seconds on each of them. Four is longer
+/// than a HAL takes to register, and short enough not to be felt when a
+/// phone describes one it does not carry.
+const READY_TIMEOUT: Duration = Duration::from_secs(4);
 const READY_POLL: Duration = Duration::from_millis(100);
 
 /// Where the kernel says the highest capability it knows.
@@ -47,6 +51,10 @@ const WAITING_CALLERS: libc::c_int = 1 << 30;
 /// from.
 const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 
+/// Where a service's own words as it ends are kept, so a HAL that will
+/// not start says why once, rather than only an exit status repeating.
+const SAID: &str = "/skyward/run/services";
+
 /// Keep each program running, one thread per program: start it, and start
 /// it again whenever it exits. They are started in the order they are
 /// given, and one that says what it will be ready with holds up those
@@ -62,28 +70,58 @@ const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
 pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
     let known = accounts();
     for program in programs {
-        let (s, who, given) = readied(program, libraries, &known)?;
+        let (s, who, given) = match readied(program, libraries, &known) {
+            Ok(readied) => readied,
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("{} is not started: {e:#}", program.service.path));
+                continue;
+            }
+        };
         if s.oneshot {
-            let status = to_its_end(&s, &who, &given)?;
-            ensure!(status.success(), "{} {} ended: {status}", s.path, s.args.join(" "));
-            skyward_sys::kmsg(&format!("ran {} {}", s.path, s.args.join(" ")))?;
+            // init goes on however a program marked oneshot ends, and says
+            // nothing of it. A recovery says it in the kernel log and goes
+            // on too: one that ends badly must not keep the programs after
+            // it from starting at all.
+            match to_its_end(&s, &who, &given) {
+                Ok(status) if status.success() => {
+                    let _ = skyward_sys::kmsg(&format!("ran {} {}", s.path, s.args.join(" ")));
+                }
+                Ok(status) => {
+                    let _ = skyward_sys::kmsg(&format!("{} {} ended: {status}, going on", s.path, s.args.join(" ")));
+                }
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("{} did not run: {e:#}, going on", s.path));
+                }
+            }
             continue;
         }
-        if program.anew {
-            end_left(&s)?;
+        if program.anew
+            && let Err(e) = end_left(&s)
+        {
+            let _ = skyward_sys::kmsg(&format!("{} left by an earlier run is not ended: {e:#}", s.path));
         }
         // A property the program an earlier run of the recovery service
         // started has set says nothing of the one started now, which the
         // programs after it wait for.
         if let Some(property) = s.ready_property.as_ref().filter(|_| running(&s.path).is_none())
             && skyward_sys::prop(property).is_some_and(|value| !value.is_empty())
+            && let Err(e) = skyward_sys::set_prop(property, "")
         {
-            skyward_sys::set_prop(property, "")?;
+            let _ = skyward_sys::kmsg(&format!("{property} is not cleared: {e:#}"));
         }
         let waiting = s.clone();
         let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
-        thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given)).context("start a supervising thread")?;
-        ready(&waiting)?;
+        if let Err(e) = thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given)) {
+            let _ = skyward_sys::kmsg(&format!("{} is not kept running: {e:#}", waiting.path));
+            continue;
+        }
+        // A program that never becomes ready is worth saying, not worth
+        // keeping the ones after it from starting: each was started to
+        // stand on its own, as init starts them.
+        if let Err(e) = ready(&waiting) {
+            let state = if running(&waiting.path).is_some() { "still running" } else { "already ended" };
+            let _ = skyward_sys::kmsg(&format!("{} is not ready ({state}), going on: {e:#}", waiting.path));
+        }
     }
     Ok(())
 }
@@ -108,10 +146,32 @@ fn accounts() -> HashMap<String, u32> {
 fn readied(program: &Started, libraries: Option<&Path>, known: &HashMap<String, u32>) -> Result<(Service, Credentials, Given)> {
     let mut s = program.service.clone();
     if !Path::new(&s.path).is_file() {
-        bail!("{} is missing; is its partition mounted?", s.path);
+        // An A/B boot-as-recovery phone keeps system_a on /mnt/system,
+        // while the init scripts name their programs under /system. Find
+        // the program where the mounted partition really carries it.
+        let Some(at) = seek(&s.path) else {
+            bail!("{} is missing; is its partition mounted?", s.path);
+        };
+        let _ = skyward_sys::kmsg(&format!("{} is at {} on a mounted partition", s.path, at.display()));
+        s.path = at.to_string_lossy().into_owned();
     }
     if let Some(dir) = libraries {
         s.libraries.push(dir.to_string_lossy().into_owned());
+    }
+    // A HAL that loads a system library may be asked by it for
+    // libdl_android.so, which lives in the runtime bundle. Where the
+    // bundle is open, or a flattened build keeps it as plain files, put
+    // those libraries within the loader's reach.
+    for dir in [
+        "/apex/com.android.runtime/lib64/bionic",
+        "/mnt/system/apex/com.android.runtime/lib64/bionic",
+        "/mnt/system/system/apex/com.android.runtime/lib64/bionic",
+        "/system/apex/com.android.runtime/lib64/bionic",
+    ] {
+        if Path::new(dir).join("libdl_android.so").is_file() {
+            s.libraries.push(dir.to_string());
+            break;
+        }
     }
     let who = Credentials::of(&s, known)?;
     let given = Given::of(program, known)?;
@@ -119,6 +179,20 @@ fn readied(program: &Started, libraries: Option<&Path>, known: &HashMap<String, 
         bring_within_reach(&s)?;
     }
     Ok((s, who, given))
+}
+
+/// Where a program named under a partition a recovery mounted elsewhere
+/// is. Only asked when the name does not exist as written: a phone whose
+/// /system is where its scripts say changes nothing at all.
+fn seek(path: &str) -> Option<PathBuf> {
+    let name = Path::new(path).file_name()?.to_str()?;
+    for dir in ["/mnt/system/bin", "/mnt/system/system/bin", "/system_ext/bin", "/product/bin", "/vendor/bin"] {
+        let at = Path::new(dir).join(name);
+        if at.is_file() {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// The attribute the kernel keeps the capabilities of a file's own in.
@@ -176,7 +250,7 @@ pub fn place(library: &Path, folder: &Path) -> Result<PathBuf> {
 /// Start the program, wait until it ends and give how it ended.
 fn to_its_end(s: &Service, who: &Credentials, given: &Given) -> Result<ExitStatus> {
     let handed = given.make()?;
-    command(s, who, given, &handed).status().with_context(|| format!("run {}", s.path))
+    command(s, who, given, &handed, Stdio::null()).status().with_context(|| format!("run {}", s.path))
 }
 
 /// What init hands a program as it starts it besides what its line gives
@@ -412,11 +486,12 @@ fn ready(s: &Service) -> Result<()> {
 }
 
 fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
+    let mut last_said: Option<String> = None;
     loop {
-        let started = Instant::now();
+            let started = Instant::now();
         let ended = match running(&s.path) {
             Some(pid) => wait_for(pid).map(|()| format!("pid {pid}, left by an earlier recovery service, exited")),
-            None => run(s, who, given),
+            None => run(s, who, given, &mut last_said),
         };
         let line = match ended {
             Ok(how) => format!("{}: {how}", s.path),
@@ -429,14 +504,34 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
     }
 }
 
-/// Start the program and wait for it to end.
-fn run(s: &Service, who: &Credentials, given: &Given) -> Result<String> {
+/// Where a service's words are kept for the one that runs it to read.
+fn said_file(s: &Service) -> PathBuf {
+    let name = Path::new(&s.path).file_name().map(|n| n.to_str().unwrap_or("service")).unwrap_or("service");
+    Path::new(SAID).join(format!("{name}.stderr"))
+}
+
+/// Start the program and wait for it to end. What it said as it ended is
+/// told once, and again only when it changes, so a service restarted each
+/// second does not fill the kernel log with the same line.
+fn run(s: &Service, who: &Credentials, given: &Given, last_said: &mut Option<String>) -> Result<String> {
     let handed = given.make()?;
-    let mut child = command(s, who, given, &handed).spawn().with_context(|| format!("start {}", s.path))?;
+    let said = said_file(s);
+    if let Some(dir) = said.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let errors = fs::File::create(&said).with_context(|| format!("make {}", said.display()))?;
+    let mut child = command(s, who, given, &handed, Stdio::from(errors)).spawn().with_context(|| format!("start {}", s.path))?;
     // The program has its sockets now, and as init does, the recovery
     // keeps none of them open itself.
     drop(handed);
     let status = child.wait().context("wait for it")?;
+    if let Ok(text) = fs::read_to_string(&said) {
+        let first: String = text.trim().chars().take(500).collect();
+        if !first.is_empty() && last_said.as_deref() != Some(first.as_str()) {
+            let _ = skyward_sys::kmsg(&format!("{} said: {first}", s.path));
+            *last_said = Some(first);
+        }
+    }
     Ok(format!("pid {} ended: {status}", child.id()))
 }
 
@@ -446,9 +541,9 @@ fn run(s: &Service, who: &Credentials, given: &Given) -> Result<String> {
 /// variable that names it, finding its libraries where it names them, and
 /// as `who`. Where init sets it folders of libraries of its own, they are
 /// searched after those it is given here.
-fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, OwnedFd)]) -> Command {
+fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, OwnedFd)], stderr: Stdio) -> Command {
     let mut cmd = Command::new(&s.path);
-    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
     let mut libraries = s.libraries.clone();
     for (name, value) in &given.environment {
         match name == LIBRARY_PATH {

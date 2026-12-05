@@ -513,16 +513,17 @@ fn find_backups(app: &mut App, storage: bool, usb: bool, now: u64) {
 
 /// Delete the backup in `folder` of `place`; a USB drive, shown read-only,
 /// is made writable for it and read-only again after.
-fn delete_backup(place: Place, folder: &Path) -> Result<()> {
+fn delete_backup(place: Place, folder: &Path, read_only: bool) -> Result<()> {
     let drive = Path::new(USB_DRIVE);
-    if place == Place::UsbDrive {
+    let turn = place == Place::UsbDrive && read_only;
+    if turn {
         skyward_block::mount::remount_writable(drive, true)?;
     }
     let deleted = fs::remove_dir_all(folder).with_context(|| format!("delete {}", folder.display()));
-    if place == Place::UsbDrive {
-        let read_only = skyward_block::mount::remount_writable(drive, false);
+    if turn {
+        let given_back = skyward_block::mount::remount_writable(drive, false);
         deleted?;
-        return read_only;
+        return given_back;
     }
     deleted
 }
@@ -561,6 +562,9 @@ fn unix_ms_now() -> Result<i64> {
 struct Plugged {
     drive: Drive,
     shown: Result<(), String>,
+    /// Whether what is shown is read only, so a backup or a deletion
+    /// knows to make it writable for a moment and give it back as it was.
+    read_only: bool,
 }
 
 /// Look for the USB drive plugged in: one gone is taken away from where it
@@ -590,21 +594,23 @@ fn look_for_drive(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> R
         *seen = Some(drive.disk.clone());
         return Ok(None);
     }
-    let shown = match usb::mount(&drive, Path::new(USB_DRIVE)) {
+    let (shown, read_only) = match usb::mount(&drive, Path::new(USB_DRIVE)) {
         Ok((part, filesystem)) => {
-            skyward_sys::kmsg(&format!("USB drive {part} shown at {USB_DRIVE} as {filesystem}"))?;
-            Ok(())
+            // Shown read-write. A write needs no temporary remount, and
+            // nothing is to be made read only again afterwards.
+            skyward_sys::kmsg(&format!("USB drive {part} shown at {USB_DRIVE} as {filesystem}, read-write"))?;
+            (Ok(()), false)
         }
         Err(e) => {
             skyward_sys::kmsg(&format!("USB drive {} not shown: {e:#}", drive.disk))?;
-            Err(format!("{e:#}"))
+            (Err(format!("{e:#}")), true)
         }
     };
     let told = match &shown {
         Ok(()) => UsbDrive::Shown,
         Err(why) => UsbDrive::Unreadable(why.clone()),
     };
-    *plugged = Some(Plugged { drive, shown });
+    *plugged = Some(Plugged { drive, shown, read_only });
     *seen = None;
     Ok(Some(Some(told)))
 }
@@ -1804,8 +1810,11 @@ impl<'a> Pages<'a> {
         }
         if panel.is_some() {
             // Lit, a panel that came on again switches to its fastest
-            // refresh.
-            self.surface.speed_up()?;
+            // refresh. A driver that refuses the switch must not keep the
+            // pages from answering touches.
+            if let Err(e) = self.surface.speed_up() {
+                let _ = skyward_sys::kmsg(&format!("the panel is not switched to its fastest: {e:#}"));
+            }
             self.rested_at = None;
         } else if self.surface.is_on() {
             // With the backlight off, the panel rests, and the touch
@@ -2665,7 +2674,8 @@ impl Pages<'_> {
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
             Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
             Effect::DeleteBackup { place, name } => {
-                let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
+                let read_only = self.plugged.as_ref().is_none_or(|p| p.read_only);
+                let deleted = delete_backup(place, &backups_in(place).join(&name), read_only).map_err(|e| format!("{e:#}"));
                 return Ok(self.app.backup_deleted(deleted, now));
             }
             Effect::StopBackup => self.backuper.as_ref().context("there is no backup or restore to stop")?.stop(),
@@ -2699,7 +2709,13 @@ impl Pages<'_> {
             Effect::StopDownload => self.downloader.as_ref().context("there is no download to stop")?.stop(),
             Effect::CheckSkyward => {
                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
-                let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+                let probe = match &cfg.wlan {
+                    Some(w) => w.probe.clone(),
+                    // A recovery with no WLAN still has an address to ask
+                    // whether the phone is online; with no network the
+                    // answer is simply no.
+                    None => "http://connect.rom.miui.com/generate_204".to_string(),
+                };
                 let task = updates::Task::CheckSkyward {
                     probe,
                     codename: cfg.device.codename.clone(),
@@ -2999,7 +3015,7 @@ impl Pages<'_> {
             ownership,
             compress,
             verify,
-            remount: (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE)),
+            remount: (place == Place::UsbDrive && self.plugged.as_ref().is_none_or(|p| p.read_only)).then(|| PathBuf::from(USB_DRIVE)),
             made,
             device: self.cfg.device.codename.clone(),
             system: self.info.os_version.clone(),
@@ -3038,7 +3054,11 @@ impl Pages<'_> {
     fn check_update(&mut self) -> Result<()> {
         ensure!(self.checker.is_none(), "the update server is being asked already");
         let server = self.cfg.update.as_ref().context("the phone's update server is not known")?.server.clone();
-        let probe = self.cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+        let probe = match &self.cfg.wlan {
+            Some(w) => w.probe.clone(),
+            // As above: a build with no WLAN is not asked to have one.
+            None => "http://connect.rom.miui.com/generate_204".to_string(),
+        };
         match installed(self.cfg, &self.info) {
             Ok(installed) => {
                 self.checker = Some(updates::Worker::start(updates::Task::Check { server, probe, installed }, self.servers.clone())?)

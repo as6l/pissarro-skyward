@@ -55,7 +55,15 @@ fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
     let mut partitions = Vec::new();
     for name in PARTITIONS {
         let named = format!("{name}{}", slot.suffix());
-        let partition = mounted.iter().find(|m| m.partition == named).with_context(|| format!("{named} is not mounted"))?;
+        // A custom ROM may keep no odm partition at all, as a class of
+        // LineageOS builds does: its own init reads none there either.
+        // The partitions it does carry still say everything they have, so
+        // one that is not mounted is left out rather than keeping all of
+        // them, and every service the phone describes, from being read.
+        let Some(partition) = mounted.iter().find(|m| m.partition == named) else {
+            let _ = skyward_sys::kmsg(&format!("{named} is not mounted: the installed system keeps none"));
+            continue;
+        };
         partitions.push(Partition::mounted(name, &partition.mount_point));
     }
     Phone::read(partitions, properties, libraries)

@@ -13,13 +13,14 @@ use skyward_net::supplicant::{self, Bss, Control, Event as Told, Security};
 use skyward_net::wlan::{self, Joined, Link, Next, Power, Stage, Traffic, Wlan};
 use skyward_sys::worker::{self, Teller};
 use std::fs;
+use std::io::Write;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -655,7 +656,25 @@ impl Station {
 /// written by the phone's own assistant, which waits for the driver's node
 /// and writes them a moment after it comes up; the switch-on waits for the
 /// property it sets, so that the driver has settings to read.
+/// A warm-up started as the pages come up and the switch on the WLAN
+/// page are two threads of this same program. The file lock is kept for
+/// programs of their own, but two threads here each open the file afresh
+/// and so would take each other for one of those; the second is turned
+/// away while the first still holds it. A lock of our own puts them in
+/// line, so the switch waits for the warm-up and then finds the interface
+/// already there rather than being told it is being brought up already.
+static IN_PROGRAM: Mutex<()> = Mutex::new(());
+
 pub(crate) fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+    // A lock held here must never leave the page's switch waiting without
+    // an answer: a blocking wait would keep it at "Starting" for as long
+    // as the other bring-up takes. Say at once that one is under way, so
+    // the page can show the reason and be tried again.
+    let _line = match IN_PROGRAM.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::WouldBlock) => bail!("the WLAN is being brought up already"),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
     let _one_at_a_time = BringingUp::take()?;
     bring_up_driver(cfg, modules)
 }
@@ -752,7 +771,14 @@ fn bring_up_driver(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
             asked += 1;
             refused = None;
             for w in &cfg.writes {
-                if let Err(e) = fs::write(&w.path, &w.value) {
+                // A missing node is not to be made: fs::write would create
+                // a plain file there, and the chip would never see the
+                // write. Say it was refused so the page can show why.
+                let written = fs::OpenOptions::new()
+                    .write(true)
+                    .open(&w.path)
+                    .and_then(|mut f| f.write_all(w.value.as_bytes()));
+                if let Err(e) = written {
                     // A chip that will not start answers so in its own
                     // words; the interface is waited for all the same.
                     let _ = skyward_sys::kmsg(&format!("the WLAN did not take {}: {e}", w.value));
@@ -895,19 +921,62 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     if let Some(dir) = libraries {
         path.push(dir.to_string_lossy().into_owned());
     }
+    // A system library a vendor library was loaded through may ask for
+    // libdl_android.so, which the runtime APEX keeps. Where the bundle is
+    // open, or a flattened build keeps it as plain files on the mounted
+    // system partition, put that folder on the loader's path; a 4.14
+    // kernel cannot always open the bundle itself.
+    for dir in [
+        "/apex/com.android.runtime/lib64/bionic",
+        "/apex/com.android.runtime/lib64",
+        "/mnt/system/apex/com.android.runtime/lib64/bionic",
+        "/mnt/system/apex/com.android.runtime/lib64",
+        "/mnt/system/system/apex/com.android.runtime/lib64/bionic",
+        "/system/apex/com.android.runtime/lib64/bionic",
+        "/mnt/system/bin/bootstrap/lib64",
+        "/mnt/system/bin/bootstrap",
+        "/mnt/system/system/lib64",
+        "/system/lib64",
+    ] {
+        if Path::new(dir).join("libdl_android.so").is_file() {
+            path.push(dir.to_string());
+            break;
+        }
+    }
+    // A supplicant built to register an AIDL service asks for a global
+    // control interface and ends at once without one. Give it a socket in
+    // the recovery's own folder, which it binds itself: the per-interface
+    // socket the recovery reads stays the one in HOME.
+    let mut arguments: Vec<String> = Vec::new();
+    if let Some(global) = &cfg.global_control {
+        if global.starts_with('/') && Path::new(global).exists() {
+            fs::remove_file(global).with_context(|| format!("take away {global}"))?;
+        }
+        arguments.push(format!("-g{global}"));
+    }
+    arguments.extend(["-i".to_string(), cfg.interface.clone(), "-D".to_string(), "nl80211".to_string(), "-c".to_string(), settings.to_string_lossy().into_owned()]);
+    // An exit status alone cannot tell a missing library from a refused
+    // argument, so what it says as it ends goes to the kernel log.
+    let said = home.join("stderr");
+    let errors = fs::File::create(&said).with_context(|| format!("make {}", said.display()))?;
     let mut child = Process::new(&cfg.supplicant)
-        .args(["-i", &cfg.interface, "-D", "nl80211", "-c"])
-        .arg(&settings)
+        .args(&arguments)
         .env("LD_LIBRARY_PATH", path.join(":"))
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(errors))
         .spawn()
         .with_context(|| format!("start {}", cfg.supplicant))?;
     let until = Instant::now() + SOCKET_WAIT;
     while !socket.exists() {
         if let Some(status) = child.try_wait().context("look at wpa_supplicant")? {
+            if let Ok(text) = fs::read_to_string(&said) {
+                let first: String = text.trim().chars().take(600).collect();
+                if !first.is_empty() {
+                    let _ = skyward_sys::kmsg(&format!("wpa_supplicant said: {first}"));
+                }
+            }
             bail!("wpa_supplicant ended as it started: {status}");
         }
         if Instant::now() >= until {

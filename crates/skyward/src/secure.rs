@@ -10,7 +10,18 @@ use std::time::{Duration, Instant};
 
 /// Where a phone keeps the bundles of shared libraries its own partitions
 /// were built against.
-const BUNDLE_DIRS: [&str; 4] = ["/mnt/system_ext/apex", "/mnt/system/system/apex", "/mnt/product/apex", "/vendor/apex"];
+/// A build with flattened APEX keeps the bundles as folders on the
+/// system partition; one with APEX files keeps them in an `apex` folder.
+/// Both are looked in, at the mount points a recovery uses.
+const BUNDLE_DIRS: [&str; 7] = [
+    "/mnt/system/apex",
+    "/mnt/system/system/apex",
+    "/mnt/system_ext/apex",
+    "/mnt/product/apex",
+    "/vendor/apex",
+    "/system/apex",
+    "/system/system/apex",
+];
 
 /// The file inside a bundle that holds its filesystem. It is stored whole,
 /// so the bundle can be opened where it lies.
@@ -55,6 +66,15 @@ const BUNDLE_LOADER: &str = "bin/linker64";
 /// Which programs may register which hardware services, and where the
 /// directory for those services looks for that.
 const SERVICE_LABELS: &str = "/mnt/system/system/etc/selinux/plat_hwservice_contexts";
+/// Where a build may keep the labels instead. A custom ROM's system
+/// partition is not always laid out as a system-as-root one is.
+const LABELS_FILES: [&str; 5] = [
+    SERVICE_LABELS,
+    "/mnt/system/etc/selinux/plat_hwservice_contexts",
+    "/system_ext/etc/selinux/plat_hwservice_contexts",
+    "/vendor/etc/selinux/plat_hwservice_contexts",
+    "/system/etc/selinux/plat_hwservice_contexts",
+];
 const RECOVERY_LABELS: &str = "/system/etc/selinux";
 
 /// The driver the phone's hardware services talk over, as they expect to
@@ -89,50 +109,117 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     // between them on how a program's own storage is laid out, so the
     // installed system's programs are loaded by the installed system's
     // loader rather than by the older one a recovery carries.
+    //
+    // None of what the directory needs is worth losing the rest to. A
+    // 4.14 vendor kernel may not read the erofs image inside a runtime
+    // APEX at all, and the installed system keeps the very same bootstrap
+    // loader as a plain file on a partition already mounted. Each step
+    // that cannot be done is said in the kernel log and the rest go on:
+    // without the manifest and the driver the directory turns itself off.
     let loader = Path::new(EARLY_LOADER);
-    let from = bundle(RUNTIME_BUNDLE)?
-        .map(|at| at.join(BUNDLE_LOADER))
-        .filter(|p| p.is_file())
-        .with_context(|| format!("the installed system carries no {RUNTIME_BUNDLE}, which holds the loader its own programs ask for"))?;
+    match early_loader() {
+        Some(from) => {
+            if let Err(e) = put_loader(&from, loader) {
+                let _ = skyward_sys::kmsg(&format!("the early loader is not put in place: {e:#}"));
+            }
+        }
+        None => {
+            let _ = skyward_sys::kmsg("the installed system's early loader is not found; the recovery's own is left as it is");
+        }
+    }
+    if let Err(e) = put_hardware_driver() {
+        let _ = skyward_sys::kmsg(&format!("the driver of the older services is not put in place: {e:#}"));
+    }
+    if let Err(e) = put_labels() {
+        let _ = skyward_sys::kmsg(&format!("the labels of the older services are not copied: {e:#}"));
+    }
+    // The directory turns itself off when it cannot find its own
+    // description, so these two are the ones that have to be done at all,
+    // and a run of it before the description was written may have left
+    // that behind.
+    fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?).with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
+    fs::set_permissions(RECOVERY_MANIFEST, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+        .with_context(|| format!("let every user read {RECOVERY_MANIFEST}"))?;
+    skyward_sys::set_prop(DIRECTORY_OFF, "false")?;
+    Ok(())
+}
+
+/// Where the bootstrap loader the phone's own early programs ask for is.
+/// A recovery may be unable to open the runtime APEX that holds it -- the
+/// erofs image inside one built for a newer Android asks more of a 4.14
+/// kernel than that kernel reads -- but the same linker is kept as a plain
+/// file on the system partition, which is already mounted. Say why the
+/// bundle could not be opened and take the file instead.
+fn early_loader() -> Option<PathBuf> {
+    match bundle(RUNTIME_BUNDLE) {
+        Ok(Some(at)) => {
+            let from = at.join(BUNDLE_LOADER);
+            if from.is_file() {
+                return Some(from);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("the {RUNTIME_BUNDLE} bundle is not opened: {e:#}"));
+        }
+    }
+    for at in [
+        "/mnt/system/apex/com.android.runtime/bin/linker64",
+        "/mnt/system/system/apex/com.android.runtime/bin/linker64",
+        "/system/apex/com.android.runtime/bin/linker64",
+        "/mnt/system/bin/bootstrap/linker64",
+        "/mnt/system/system/bin/bootstrap/linker64",
+        "/system_ext/bin/bootstrap/linker64",
+        "/vendor/bin/bootstrap/linker64",
+    ] {
+        let from = PathBuf::from(at);
+        if from.is_file() && from.as_path() != Path::new(EARLY_LOADER) {
+            return Some(from);
+        }
+    }
+    None
+}
+
+/// Point the loader a phone's early programs ask for at the one the
+/// installed system was built against, and open it to every account.
+fn put_loader(from: &Path, loader: &Path) -> Result<()> {
     let dir = loader.parent().expect("the loader is in a directory");
     fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
-    // Made under the recovery's own umask the folder is root's alone, and
-    // the programs that ask for this loader run as the users their init
-    // scripts name: as the system's own folder is, it is open to all.
     fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("open {} to every user", dir.display()))?;
     if loader.exists() {
         fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
     }
-    std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
+    std::os::unix::fs::symlink(from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))
+}
+
+/// Make the driver the older services talk over, and open it to the
+/// accounts their init scripts name them as.
+fn put_hardware_driver() -> Result<()> {
     let driver = Path::new(HARDWARE_DRIVER);
     if !driver.exists() {
         std::os::unix::fs::symlink(HARDWARE_DRIVER_NODE, driver)
             .with_context(|| format!("point {HARDWARE_DRIVER} at {HARDWARE_DRIVER_NODE}"))?;
     }
-    // The system's own init opens the driver to every program, as it does
-    // /dev/binder; a recovery's, which uses none of it, leaves it root's
-    // alone, and the directory and the services that register with it run
-    // as the users their init scripts name.
     fs::set_permissions(driver, std::os::unix::fs::PermissionsExt::from_mode(0o666))
-        .with_context(|| format!("open {HARDWARE_DRIVER} to every program"))?;
-    let from = Path::new(SERVICE_LABELS);
+        .with_context(|| format!("open {HARDWARE_DRIVER} to every program"))
+}
+
+/// Copy the labels the hardware service directory decides registrations
+/// by, open to the users the system's own copies are.
+fn put_labels() -> Result<()> {
+    let from = LABELS_FILES
+        .iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+        .with_context(|| format!("the phone keeps none of {}", LABELS_FILES.join(", ")))?;
     let into = Path::new(RECOVERY_LABELS).join(from.file_name().expect("a named file"));
     fs::create_dir_all(RECOVERY_LABELS).with_context(|| format!("make {RECOVERY_LABELS}"))?;
-    // The directory reads both of these as the user its init script names,
-    // and what the recovery makes under its own umask is root's alone: they
-    // are given the modes the system's own copies have.
     fs::set_permissions(RECOVERY_LABELS, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("open {RECOVERY_LABELS} to every user"))?;
-    fs::copy(from, &into).with_context(|| format!("copy {} to {}", from.display(), into.display()))?;
-    fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?).with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
-    fs::set_permissions(RECOVERY_MANIFEST, std::os::unix::fs::PermissionsExt::from_mode(0o644))
-        .with_context(|| format!("let every user read {RECOVERY_MANIFEST}"))?;
-    // The directory turns itself off when it cannot find its own
-    // description, and a run of it before this was written may have left
-    // that behind.
-    skyward_sys::set_prop(DIRECTORY_OFF, "false")?;
-    Ok(())
+    fs::copy(from, &into)
+        .map(|_| ())
+        .with_context(|| format!("copy {} to {}", from.display(), into.display()))
 }
 
 /// The description a recovery offers of the hardware services that will be
@@ -159,8 +246,45 @@ fn describe_hardware(wanted: &[String]) -> Result<String> {
 /// against and give the directory they are in. A phone whose partitions
 /// need no bundle has none to open.
 pub fn libraries() -> Result<Option<PathBuf>> {
-    let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(None) };
-    Ok(bundle(&format!("com.android.vndk.v{version}"))?.map(|at| at.join(BUNDLE_LIBS)))
+    let name = match skyward_sys::prop(VENDOR_INTERFACE) {
+        Some(version) => format!("com.android.vndk.v{version}"),
+        None => match vndk_bundle() {
+            Some(name) => name,
+            None => return Ok(None),
+        },
+    };
+    // A bundle this kernel cannot open must not cost the services every
+    // library the recovery does have; they still start with those.
+    match bundle(&name) {
+        Ok(opened) => Ok(opened.map(|at| at.join(BUNDLE_LIBS))),
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("the {name} bundle is not opened: {e:#}"));
+            Ok(None)
+        }
+    }
+}
+
+/// The VNDK bundle a build carries, where a recovery does not have the
+/// vendor property that names its version. The newest version wins, as
+/// the property would have named the one the partitions were built for.
+fn vndk_bundle() -> Option<String> {
+    for dir in BUNDLE_DIRS {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                name.to_str().map(str::to_string)
+            })
+            .filter(|n| n.starts_with("com.android.vndk.v") && n.ends_with(".apex"))
+            .map(|n| n.trim_end_matches(".apex").to_string())
+            .collect();
+        found.sort();
+        if let Some(name) = found.pop() {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// Open the bundle of this name where it lies, and give where it is. A

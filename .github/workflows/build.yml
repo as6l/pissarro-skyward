@@ -24,10 +24,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The phones this fork builds for: the Redmi Note 11T Pro alone, whose
-  # port this fork carries. A device named by hand adds to them; the
-  # others' images are the project's own to build and publish.
-  DEVICES: xaga
+  # The phone this fork builds for: the Redmi Note 11 Pro (pissarro).
+  # Run the workflow by hand with a device named to build that one alone.
+  DEVICES: pissarro
 
 jobs:
   # A release goes by its tag to whoever downloads it, and a build by the
@@ -142,6 +141,66 @@ jobs:
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
         run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+      # The libraries a phone's own services ask for are taken out of the
+      # very package the recovery is built on. Nothing is kept in the repo
+      # beside the device's configuration, so a newer stock build needs no
+      # new files by hand. This build's system partition is ext4, and the
+      # runtime APEX holds the bionic libraries in an ext4 payload too;
+      # debugfs reads both without mounting them.
+      - name: Take the libraries out of the stock package
+        run: |
+          mkdir -p stock/libraries
+          tools/skyward-pack libraries --config "devices/${{ matrix.device }}.toml" --out stock/libraries
+          IMG=stock/libraries/system.img
+          if ! command -v debugfs >/dev/null 2>&1; then
+            echo "debugfs is not here; the recovery is packed without extra libraries"
+            exit 0
+          fi
+          if [ ! -f "$IMG" ]; then
+            echo "no system image was taken; the recovery is packed without extra libraries"
+            exit 0
+          fi
+          magic=$(dd if="$IMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+          if [ "$magic" != "53ef" ]; then
+            echo "the system partition is not ext4 (magic $magic); no extra libraries are taken"
+            exit 0
+          fi
+          take() {
+            src="$1"; name="$2"; dest="stock/libraries/$name"
+            [ -s "$dest" ] && return 0
+            debugfs -R "cat /$src" "$IMG" > "$dest" 2>/dev/null || true
+            [ -s "$dest" ] || rm -f "$dest"
+          }
+          # The partition is mounted at /system, so a file /system/apex/X
+          # is apex/X in the image; both layouts are tried for each.
+          take apex/com.android.runtime.apex com.android.runtime.apex
+          take system/apex/com.android.runtime.apex com.android.runtime.apex
+          for lib in libvndksupport libhwbinder libhidlbase libbase libc++ libutils \
+                     libcutils liblog libprocessgroup libziparchive libz libdl_android; do
+            take "lib64/$lib.so" "$lib.so"
+            take "system/lib64/$lib.so" "$lib.so"
+          done
+          APEX=stock/libraries/com.android.runtime.apex
+          PAYLOAD=stock/libraries/apex_payload.img
+          if [ -s "$APEX" ]; then
+            unzip -p "$APEX" apex_payload.img > "$PAYLOAD" 2>/dev/null || true
+            pmagic=$(dd if="$PAYLOAD" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            if [ "$pmagic" = "53ef" ]; then
+              debugfs -R "cat /lib64/bionic/libdl_android.so" "$PAYLOAD" > stock/libraries/libdl_android.so 2>/dev/null || true
+            else
+              echo "the runtime APEX payload is not ext4; libdl_android.so is not taken from it"
+            fi
+          fi
+          # Only ELF files are handed to the packer; a failed extraction
+          # leaves an empty or plain-text file behind otherwise.
+          for so in stock/libraries/*.so; do
+            [ -f "$so" ] || continue
+            if [ "$(head -c 4 "$so" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+              echo "left $so out: it is not a library"
+              rm -f "$so"
+            fi
+          done
+          ls -l stock/libraries/ || true
       - name: Pack the recovery
         id: pack
         env:
@@ -151,9 +210,18 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
           mkdir out
+          # Each library taken out of the stock package is put in the
+          # ramdisk as a plain file, taking the place of a link into a
+          # runtime bundle the kernel cannot open. A device with none is
+          # packed exactly as before.
+          extra=()
+          for so in stock/libraries/*.so; do
+            [ -f "$so" ] || continue
+            extra+=(--add "/system/lib64/$(basename "$so")=$so")
+          done
           tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
-            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+            --mono-license resources/fonts/KirkMono-OFL.txt "${extra[@]}" --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The image is the whole partition, flashed as it is, and most of it
       # is the room the recovery leaves empty; it is handed out zipped.

@@ -14,6 +14,11 @@ const SYS_BLOCK: &str = "/sys/block";
 /// Where ueventd makes the nodes of disks and partitions.
 const DEV_BLOCK: &str = "/dev/block";
 
+/// Where the phone names its own partitions, each a link to the disk it
+/// is on. Used to tell an internal storage disk from a card in the slot
+/// when a vendor kernel says 0 in `removable` for both.
+const BY_NAME: &str = "/dev/block/by-name";
+
 /// The filesystems a USB drive may hold, in the order they are tried, with
 /// what each is mounted with to give names as the drive keeps them: FAT
 /// and exFAT keep long names in UTF-16, which the kernel otherwise turns
@@ -61,7 +66,10 @@ fn drives_in(listed: &Path) -> Result<Vec<Drive>> {
     for entry in fs::read_dir(listed).with_context(|| format!("read {}", listed.display()))? {
         let link = entry.with_context(|| format!("read {}", listed.display()))?.path();
         let Some(device) = present(fs::canonicalize(&link)).with_context(|| format!("follow {}", link.display()))? else { continue };
-        if !on_usb(&device) {
+        // A memory card in the phone's own slot hangs from its SD
+        // controller rather than a USB bus, so `on_usb` does not see it.
+        // Both are shown in the same place, read only, by the same code.
+        if !on_usb(&device) && !on_sd(&link, Path::new(BY_NAME)) {
             continue;
         }
         // A card reader with no card in it is a disk of no size.
@@ -99,6 +107,44 @@ fn on_usb(device: &Path) -> bool {
     })
 }
 
+/// Whether a disk is a removable memory card in the phone's own slot.
+/// The kernel lists one as `mmcblkN` and may say 1 in `removable`; some
+/// vendor kernels say 0 even with a card in the slot. Where it says 0,
+/// the phone's own named partitions decide: they live on its internal
+/// storage, so a disk none of them is on is an external card. A UFS phone
+/// names them `sdaN`, leaving an `mmcblkN` card unnamed; an eMMC phone
+/// names them `mmcblk0pN`, leaving its internal storage out. A card
+/// reader with no card has no size at all, which `drives_in` has already
+/// left out.
+fn on_sd(link: &Path, by_name: &Path) -> bool {
+    let Some(name) = link.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(number) = name.strip_prefix("mmcblk") else { return false };
+    // `mmcblk0boot0`, `mmcblk0rpmb` and partition names are not the disk.
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if fs::read_to_string(link.join("removable")).is_ok_and(|v| v.trim() == "1") {
+        return true;
+    }
+    !named_internal(name, by_name)
+}
+
+/// Whether any of the phone's own named partitions is on this disk. A
+/// directory that cannot be read is taken as internal: a card shown by
+/// mistake would be worse than one left out.
+fn named_internal(disk: &str, by_name: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(by_name) else { return true };
+    let prefix = format!("{disk}p");
+    for entry in entries.flatten() {
+        let Ok(target) = fs::read_link(entry.path()) else { continue };
+        let Some(name) = target.file_name().and_then(|n| n.to_str()) else { continue };
+        if name == disk || name.starts_with(prefix.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The size the kernel gives a disk or partition at `dir`, in 512-byte
 /// sectors; none once it is gone.
 fn sectors(dir: &Path) -> Result<Option<u64>> {
@@ -121,16 +167,18 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
     }
 }
 
-/// Show `drive` read only at `at`: the first of its partitions, or its
-/// disk, that holds a filesystem the kernel reads. Gives the partition and
-/// the filesystem shown.
+/// Show `drive` read-write at `at`: the first of its partitions, or its
+/// disk, that holds a filesystem the kernel reads. A card in the phone's
+/// own slot and a drive plugged into its USB port are both where the owner
+/// keeps packages and backups, so neither is shown read only. Gives the
+/// partition and the filesystem shown.
 pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
     fs::create_dir_all(at).with_context(|| format!("create {}", at.display()))?;
     let mut tried = Vec::new();
     for name in drive.candidates() {
         let device = Path::new(DEV_BLOCK).join(name);
         for (filesystem, own) in FILESYSTEMS {
-            let options: Vec<String> = ["ro", "nosuid", "nodev", "noexec", own].map(str::to_string).into();
+            let options: Vec<String> = ["rw", "nosuid", "nodev", "noexec", own].map(str::to_string).into();
             match mount::mount(&device, at, filesystem, &options) {
                 Ok(()) => return Ok((name.to_string(), filesystem)),
                 Err(e) => tried.push(format!("{name} as {filesystem}: {}", e.root_cause())),
@@ -173,6 +221,41 @@ mod tests {
         let found = drives_in(&root.join("block")).unwrap();
         let sdg = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 409_600 * 512), ("sdg2".into(), 60_000_000 * 512)] };
         assert_eq!(found, [sdg], "the phone's storage, a loop device and an empty card reader are left out");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_removable_memory_card_in_the_phones_own_slot_is_a_drive() {
+        let root = std::env::temp_dir().join(format!("skyward-sd-{}", std::process::id()));
+        disk(&root, "platform/soc/11230000.mmc/mmc_host/mmc1/mmc1:0001/block/mmcblk1", 62_000_000, &[("mmcblk1p1", 61_999_000)]);
+        fs::write(root.join("block/mmcblk1/removable"), "1\n").unwrap();
+        // The phone's own storage is on the same controller but says 0.
+        disk(&root, "platform/soc/11230000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0", 122_000_000, &[("mmcblk0p1", 121_000_000)]);
+        fs::write(root.join("block/mmcblk0/removable"), "0\n").unwrap();
+        let found = drives_in(&root.join("block")).unwrap();
+        assert_eq!(found, [Drive { disk: "mmcblk1".into(), parts: vec![("mmcblk1p1".into(), 61_999_000 * 512)] }]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_card_a_vendor_kernel_calls_non_removable_is_a_drive_on_a_ufs_phone() {
+        let root = std::env::temp_dir().join(format!("skyward-sd2-{}", std::process::id()));
+        disk(&root, "platform/soc/11230000.mmc/mmc_host/mmc1/mmc1:0001/block/mmcblk0", 30_535_680, &[("mmcblk0p1", 30_500_000)]);
+        fs::write(root.join("block/mmcblk0/removable"), "0\n").unwrap();
+        let link = root.join("block/mmcblk0");
+        // The phone's internal storage is UFS: its named partitions are sdaN.
+        let ufs = root.join("ufs-by-name");
+        fs::create_dir_all(&ufs).unwrap();
+        symlink("/dev/block/sda3", ufs.join("system_a")).unwrap();
+        symlink("/dev/block/sda21", ufs.join("userdata")).unwrap();
+        assert!(on_sd(&link, &ufs), "an mmcblk disk no internal partition names is a card");
+        // An eMMC phone names its partitions on the same mmcblk disk.
+        let emmc = root.join("emmc-by-name");
+        fs::create_dir_all(&emmc).unwrap();
+        symlink("/dev/block/mmcblk0p45", emmc.join("userdata")).unwrap();
+        assert!(!on_sd(&link, &emmc), "the internal storage is not a card");
+        // Boot and RPMB devices of an internal disk are not disks to show.
+        assert!(!on_sd(&root.join("block/mmcblk0boot0"), &ufs));
         fs::remove_dir_all(&root).unwrap();
     }
 

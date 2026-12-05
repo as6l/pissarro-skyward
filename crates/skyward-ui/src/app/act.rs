@@ -491,6 +491,12 @@ impl App {
             // Asking takes a network, which the WLAN page joins.
             Action::CheckUpdate => {
                 if !self.state.online() {
+                    // A phone built without WLAN has no page to join a
+                    // network on; the asking is simply left unanswered
+                    // rather than opening a page it does not offer.
+                    if !self.state.offers(Screen::Wlan) {
+                        return vec![];
+                    }
                     self.open(Screen::Wlan);
                     return self.arrive_at(Screen::Wlan);
                 }
@@ -509,6 +515,12 @@ impl App {
                     return self.arrive_at(Screen::Decrypt);
                 }
                 if !self.state.online() {
+                    // A phone built without WLAN has no page to join a
+                    // network on; the asking is simply left unanswered
+                    // rather than opening a page it does not offer.
+                    if !self.state.offers(Screen::Wlan) {
+                        return vec![];
+                    }
                     self.open(Screen::Wlan);
                     return self.arrive_at(Screen::Wlan);
                 }
@@ -534,6 +546,12 @@ impl App {
             // Asking takes a network, which the WLAN page joins.
             Action::CheckSkyward => {
                 if !self.state.online() {
+                    // A phone built without WLAN has no page to join a
+                    // network on; the asking is simply left unanswered
+                    // rather than opening a page it does not offer.
+                    if !self.state.offers(Screen::Wlan) {
+                        return vec![];
+                    }
                     self.open(Screen::Wlan);
                     return self.arrive_at(Screen::Wlan);
                 }
@@ -548,6 +566,12 @@ impl App {
             Action::UpdateSkyward => {
                 let build = self.state.skyward_newest().and_then(|n| n.build.clone()).expect("the update is offered for the newest release's build");
                 if !self.state.online() {
+                    // A phone built without WLAN has no page to join a
+                    // network on; the asking is simply left unanswered
+                    // rather than opening a page it does not offer.
+                    if !self.state.offers(Screen::Wlan) {
+                        return vec![];
+                    }
                     self.open(Screen::Wlan);
                     return self.arrive_at(Screen::Wlan);
                 }

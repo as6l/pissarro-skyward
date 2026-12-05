@@ -48,12 +48,75 @@ pub struct Ramdisk {
     pub entries: Vec<Entry>,
 }
 
+/// How a boot ramdisk is packed, which the phone's own kernel has to
+/// unpack before anything else runs. Separate recovery partitions carry
+/// LZ4; a phone whose recovery rides in boot is as likely to carry gzip
+/// or a bare newc archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    /// LZ4, in the legacy framing the kernel reads (or an LZ4 frame, which
+    /// the same decoder takes).
+    Lz4,
+    Gzip,
+    /// An uncompressed newc archive.
+    Plain,
+}
+
+const GZIP: [u8; 2] = [0x1f, 0x8b];
+const NEWC: [u8; 6] = *b"070701";
+
+impl Compression {
+    /// Which kind `bytes` are, read from their first bytes. Both LZ4
+    /// framings go to the same decoder, and anything else is left to it
+    /// too, whose error says what the bytes really were.
+    pub fn of(bytes: &[u8]) -> Self {
+        if bytes.starts_with(&GZIP) {
+            Self::Gzip
+        } else if bytes.starts_with(&NEWC) || bytes.starts_with(b"070702") {
+            Self::Plain
+        } else {
+            Self::Lz4
+        }
+    }
+
+    fn unpack(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        let magic = &bytes[..bytes.len().min(8)];
+        let what = format!("ramdisk starts with {magic:x?}");
+        match self {
+            Self::Lz4 => {
+                let mut cpio = Vec::new();
+                lz4_flex::frame::FrameDecoder::new(bytes).read_to_end(&mut cpio).with_context(|| format!("lz4 decode ({what})"))?;
+                Ok(cpio)
+            }
+            Self::Gzip => {
+                let mut cpio = Vec::new();
+                flate2::read::GzDecoder::new(bytes).read_to_end(&mut cpio).with_context(|| format!("gzip decode ({what})"))?;
+                Ok(cpio)
+            }
+            Self::Plain => Ok(bytes.to_vec()),
+        }
+    }
+
+    fn pack(&self, cpio: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Lz4 => lz4_tool(cpio),
+            Self::Gzip => {
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+                encoder.write_all(cpio).context("gzip encode")?;
+                encoder.finish().context("gzip encode end")
+            }
+            Self::Plain => Ok(cpio.to_vec()),
+        }
+    }
+}
+
 impl Ramdisk {
-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
-    /// boot images carry.
+    /// Unpack a newc archive as the stock boot image carries it. A phone
+    /// whose recovery rides in boot may keep a gzip or an uncompressed
+    /// ramdisk, where a separate recovery partition keeps an LZ4 one; the
+    /// kernel that starts it has to be able to read the same kind again.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
-        let mut cpio = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+        let cpio = Compression::of(compressed).unpack(compressed)?;
         let mut entries = Vec::new();
         let mut rest = Cursor::new(cpio.as_slice());
         loop {
@@ -80,11 +143,17 @@ impl Ramdisk {
         Ok(Ramdisk { entries })
     }
 
-    /// Pack as a newc archive compressed the way AOSP packs boot ramdisks,
-    /// with the reference `lz4` tool in legacy framing (the kernel's initramfs
-    /// unpacker reads no other LZ4 framing) at its highest compression.
+    /// Pack as an LZ4 newc archive, as the separate recovery ramdisks this
+    /// project first built on are kept.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        lz4_tool(&self.archive()?)
+        self.encode_as(Compression::Lz4)
+    }
+
+    /// Pack as a newc archive compressed the way the stock ramdisk was. A
+    /// kernel built to unpack one kind does not always read another, so a
+    /// rebuilt image keeps the kind its phone's own build used.
+    pub fn encode_as(&self, format: Compression) -> Result<Vec<u8>> {
+        format.pack(&self.archive()?)
     }
 
     /// Pack as a newc archive, uncompressed.
@@ -149,6 +218,27 @@ impl Ramdisk {
     /// Add a root-owned regular file, creating missing parent directories.
     pub fn add(&mut self, name: &str, mode: u32, data: Vec<u8>) -> Result<()> {
         self.insert(name, S_IFREG | mode, data)
+    }
+
+    /// Put a root-owned regular file in the archive, taking the place of
+    /// one already there of another kind. A stock ramdisk may point a
+    /// library into a runtime bundle that a kernel cannot open; the device
+    /// brings that library as a plain file instead.
+    pub fn put(&mut self, name: &str, mode: u32, data: Vec<u8>) -> Result<()> {
+        match self.entries.iter_mut().find(|e| e.name == name) {
+            // A link into a bundle this kernel cannot open: put the plain
+            // file the device brings in its place.
+            Some(e) if e.mode & S_IFMT == S_IFLNK => {
+                e.mode = S_IFREG | mode;
+                e.data = data;
+                Ok(())
+            }
+            // A library the ramdisk already carries stays as it is: every
+            // program in it was linked against that one, and a library
+            // from a newer installed system need not fit it.
+            Some(_) => Ok(()),
+            None => self.add(name, mode, data),
+        }
     }
 
     /// Point `name` to `target`: a link already there is pointed anew, and

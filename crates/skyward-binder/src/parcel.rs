@@ -1,10 +1,24 @@
 use anyhow::{bail, Context, Result};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The mark libbinder writes into every call header. Both ends have to agree
 /// on it: it tells apart the copies of libbinder a phone carries. The system
-/// copy packs "SYST", the vendor copy "VNDR".
+/// copy packs "SYST", the vendor copy "VNDR", and a directory built for a
+/// recovery "RECO".
 const HEADER_SYSTEM: i32 = i32::from_be_bytes(*b"SYST");
 const HEADER_VENDOR: i32 = i32::from_be_bytes(*b"VNDR");
+const HEADER_RECOVERY: i32 = i32::from_be_bytes(*b"RECO");
+
+/// Which mark calls open with. Every call has to agree with the copy of
+/// libbinder the far side was built against, and a recovery that starts its
+/// own service directory may have been built with a different one.
+static HEADER: AtomicI32 = AtomicI32::new(HEADER_SYSTEM);
+
+/// Have calls open with the recovery's mark from here on. A directory that
+/// expects it turns every other mark away before it looks anything up.
+pub fn use_recovery_header() {
+    HEADER.store(HEADER_RECOVERY, Ordering::Relaxed);
+}
 
 /// Strict mode gathers violations rather than acting on them; a caller with
 /// no policy of its own still sets that bit.
@@ -74,7 +88,7 @@ impl Parcel {
     /// A call to `interface`, opened with the header libbinder reads before
     /// it looks at anything the method itself takes.
     pub fn call(interface: &str) -> Parcel {
-        Parcel::call_with(interface, HEADER_SYSTEM)
+        Parcel::call_with(interface, HEADER.load(Ordering::Relaxed))
     }
 
     /// A call to a service built against the vendor copy of libbinder, which

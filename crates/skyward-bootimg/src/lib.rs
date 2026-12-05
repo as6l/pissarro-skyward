@@ -2,10 +2,12 @@
 //! their ramdisks are: read, changed and written again, by the image packer
 //! on a computer and by the recovery on the phone.
 
+pub mod legacy;
 mod image;
 mod ramdisk;
 mod vendor;
 
 pub use image::BootImage;
-pub use ramdisk::{lz4_legacy, Entry, Ramdisk};
+pub use legacy::LegacyBootImage;
+pub use ramdisk::{lz4_legacy, Compression, Entry, Ramdisk};
 pub use vendor::{TableEntry, VendorBootImage};

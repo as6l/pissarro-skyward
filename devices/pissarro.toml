@@ -1,0 +1,215 @@
+# A microSD card in the phone's own slot is an mmcblk disk whose
+# `removable` this 4.14 kernel says is 0. skyward-block tells it from the
+# internal storage by whether /dev/block/by-name names any partition on
+# it. It is shown read-write at /mnt/usb by the "USB drive" entry in
+# Install and Backup, just like a drive on the USB bus. No device-specific
+# path is needed: the kernel decides the disk's name, and vfat/exFAT/
+# ext4/f2fs/ntfs3 are all tried.
+# Skyward / pissarro - Redmi Note 11 Pro(+ 5G), Xiaomi 11i, MT6877 / D920
+#
+# FOURTH PASS, 2026-12-03. Three probes read; this is the device side done.
+# DO NOT FLASH YET: decryption is the one remaining block (see below).
+#
+# Settled:
+#   * Two slots (boot_a/b, vbmeta_a/b, lk_a/b). boot is header v2, 128 MiB,
+#     kernel + recovery ramdisk inside it; vendor_boot_a/b are all-zero GPT
+#     slots, no init_boot, no recovery partition. => recovery_partition = "boot".
+#   * Running LineageOS 23.2 / Android 16 / Hydrogen 4.14.357, slot _a,
+#     unlocked (orange). All drivers built in; no /lib/modules anywhere.
+#   * Panel light is /sys/class/leds/lcd-backlight (max 2047), no
+#     /sys/class/backlight at all. AW8697 haptic is at i2c-7 7-005a.
+#   * Boot control is the AIDL android.hardware.boot.IBootControl/default;
+#     skyward-programs discovers it from the installed system by itself, and
+#     skyward-vab falls back to HIDL @1.2 where a phone has that instead.
+
+[device]
+codename = "pissarro"
+brand = "Redmi"
+model = "Redmi Note 11 Pro"
+ab = true
+# pstore: "Expecting header 0x5245434f but found 0x53595354" on every
+# binder call. The servicemanager this recovery starts was built with
+# libbinder's recovery mark (RECO), not the system one (SYST).
+recovery_binder_header = true
+soc = { hans = "天玑 920", hant = "天璣 920", en = "Dimensity 920" }
+# LineageOS has no MIUI props; ro.build.display.id = BP4A.251205.006 release-keys.
+os_version_prop = "ro.build.display.id"
+recovery_partition = "boot"
+restart_service_directory = false
+
+[display]
+width = 1080
+height = 2400
+density = 440
+diagonal = 6.67
+# The panel's preferred DRM mode is 60 Hz; this AMOLED also reports a
+# 120 Hz mode. Keep the switch on: KmsSurface picks the fastest mode at
+# the preferred size and switches back to it after every screen-on.
+fastest_refresh = true
+
+[modules]
+sources = []
+load = []
+
+[partitions]
+mounted = ["persist", "nvdata", "nvcfg", "protect1", "protect2"]
+
+[haptics]
+# probe3: this exact f0 exists (rw), at 7-005a rather than xaga's 1-005a.
+# haptics::resonance reads its first number as tenths of a hertz.
+resonance = "/sys/bus/i2c/drivers/awinic_haptic/7-005a/f0"
+strength = { lightest = 0.25, strongest = 1.0 }
+
+# WLAN is deliberately not described on this device. The chip's bring-up
+# (conninfra_loader, wlan_assistant, the AIDL supplicant, the NVRAM
+# property and the /dev/wmtWifi power-on) cost most of the bring-up time
+# and never completed on this 4.14 / LineageOS combination. With no
+# [wlan] the UI shows no switch, no worker is started, and no supplicant
+# is registered; packages come from the SD card or MTP instead. The
+# project's WLAN code stays for the phones that use it.
+
+# ---------------------------------------------------------------------------
+# DECRYPTION - the only remaining block. The TWRP tree for this same phone
+# (TeamWin/android_device_xiaomi_pissarro) decrypts with TW_INCLUDE_CRYPTO,
+# TW_EXCLUDE_APEX, the vendor's android.hardware.gatekeeper@1.0-service put
+# in the recovery ramdisk, and libkeymaster4 / libpuresoftkeymasterdevice.
+# That is the same shape as here: no APEX, the HALs from vendor, and the
+# libraries the ramdisk carries. It confirms the missing piece is a HIDL
+# Keymaster 4.0 client, not a service that is not running or a wrong node.
+# probe3 confirms AGAIN: lshal has keymaster@4.0::IKeymasterDevice/default
+# (beanpod) and gatekeeper@1.0, but NO
+# android.hardware.security.keymint.IKeyMintDevice/default. The V1-ndk lib
+# present in /vendor/lib64 is just a library, not a running service.
+# Skyward's keymint.rs speaks AIDL KeyMint only. Gatekeeper 1.0 (the older
+# HIDL kind), keystore2, weaver-less layout and every TEE node are now in
+# place; the missing piece is a keymaster4.rs implementing the HIDL
+# Keymaster 4.0 calls (upgradeKey / begin / update / finish) over
+# skyward_binder::hidl, plus the branch in the decryption path that picks
+# it when the described service is @4.0. That is a code change, not config.
+# ---------------------------------------------------------------------------
+
+# Only the secure world's own programs are started. The hardware service
+# directory comes before the two HALs that register with it.
+# microtrust.rc, verbatim. The -r/-t UUIDs are MTK/Microtrust common ones
+# (identical to xaga.toml), not SoC-specific.
+[[service]]
+path = "/vendor/bin/teei_daemon"
+libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
+args = [
+    "-r", "020b0000000000000000000000000000",
+    "-r", "020f0000000000000000000000000000",
+    "-r", "06090000000000000000000000000000",
+    "-r", "05120000000000000000000000000000",
+    "-r", "40188311faf343488db888ad39496f9a",
+    "-r", "07060000000000000000000000007169",
+    "-r", "4be4f7dc1f2c11e5b5f7727283247c7f",
+    "-r", "9073f03a9618383bb1856eb3f990babd",
+    "-r", "08050000000000000000000000003419",
+    "-r", "5020170115e016302017012521300000",
+    "-r", "0f5eed3c3b5a47afacca69a84bf0efad",
+    "-r", "07407000000000000000000000000000",
+    "-r", "05160000000000000000000000000000",
+    "-r", "91dba524a6e24909acc48abd7163121a",
+    "-r", "08070000000000000000000000008270",
+    "-r", "09080000000000000000000000009381",
+    "-t", "08030000000000000000000000000000",
+    "-t", "85f630e0f0964c5fa2cc268ce04e3da3",
+    "-t", "98fb95bcb4bf42d26473eae48690d7ea",
+    "-t", "7b66512021214487ba710a51d7ea78fe",
+    "-t", "09010000000000000000000000000000",
+]
+user = "system"
+groups = ["system"]
+capabilities = ["SYS_RAWIO"]
+
+# The hardware service directory has to be up before a program with a
+# `ready_hardware_service` tries to register with it, as xaga.toml has it
+# ahead of its gatekeeper@1.0 service.
+[[service]]
+path = "/system/bin/hwservicemanager"
+libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
+user = "system"
+groups = ["system", "readproc"]
+ready_hardware_service = "android.hidl.manager@1.2::IServiceManager/default"
+
+[[service]]
+path = "/vendor/bin/hw/android.hardware.keymaster@4.0-service.beanpod"
+libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
+user = "system"
+groups = ["system", "drmrpc"]
+ready_hardware_service = "android.hardware.keymaster@4.0::IKeymasterDevice/default"
+
+[[service]]
+path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
+libraries = ["/vendor/lib64", "/system/lib64", "/system_ext/lib64", "/product/lib64", "/mnt/system/system/lib64", "/mnt/system/lib64"]
+user = "system"
+groups = ["system"]
+ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+
+# Boot control is NOT listed here: skyward-programs reads the installed
+# system's own service descriptions and starts it (AIDL IBootControl/default
+# on this phone), which also keeps the descriptions published correctly.
+
+# microtrust.rc `on fs` + live /dev. probe3: mmcblk0rpmb and emmcrpmb0 do
+# NOT exist on this phone and are left out; 0:0:0:49476 is the UFS RPMB
+# well-known unit teei_daemon serves secure storage through.
+# handover::give only notes a missing node, but leaving none out avoids
+# waiting on a node the kernel will never make.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/teei_client", "/dev/teei_config", "/dev/tz_vfs", "/dev/rpmb0", "/dev/0:0:0:49476", "/dev/utr_tui"]
+
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o666
+paths = ["/dev/isee_tee0"]
+
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o660
+paths = ["/dev/ut_keymaster"]
+
+[[owners]]
+user = "system"
+group = "root"
+mode = 0o660
+paths = ["/dev/teei_fp"]
+
+[stock]
+# Build on the clean boot image inside the system's own release package.
+version = "23.2-20261116"
+package = "https://github.com/pissarro-development/LineageOS-Releases/releases/download/v23.2_rev.2/lineage-23.2-20261116-UNOFFICIAL-pissarro.zip"
+# SHA-256 of the boot image in that package. skyward-pack stock extracts
+# the partition named by recovery_partition ("boot") and checks it against
+# this; a mismatch prints the real digest.
+recovery = "30cb871c84ca7fbc340decb939796fe13e553b2cd26137b94280f061af2203a8"
+# The boot partition is 128 MiB. If the image taken out of the package
+# carries no AVB footer of its own, the packer pads to this size and
+# writes one, so the image can be flashed as the whole partition.
+partition_size = 134217728
+
+# [skyward]
+# releases = "YOUR_NAME/pissarro-skyward"   # TODO: your own releases repo
+# [update] omitted: the MIUI OTA server is meaningless on LineageOS.
+
+[backup]
+efs = ["nvdata", "nvcfg", "protect1", "protect2", "persist", "nvram"]
+
+[wipe]
+logs = ["/data/vendor/mtklog", "/data/vendor/connsyslog"]
+
+
+# Properties the TWRP tree for this phone sets for its secure world and
+# encrypted storage. They are written into prop.default at pack time so a
+# recovery whose system partition cannot be mounted still tells the secure
+# world how the keys were made. The names with dots need quoting in TOML.
+[properties]
+"ro.crypto.volume.filenames_mode" = "aes-256-cts"
+"ro.hardware.gatekeeper" = "beanpod"
+"ro.hardware.kmsetkey" = "beanpod"
+"ro.vendor.mtk_tee_gp_support" = "1"
+"ro.vendor.mtk_microtrust_tee_support" = "1"
