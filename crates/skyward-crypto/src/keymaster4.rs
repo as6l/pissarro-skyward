@@ -365,10 +365,10 @@ fn auth_token(note: Option<&Token>) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
     // The mac is a vec embedded in the token. Where there is no note it
     // stays a null pointer in the structure, with no buffer object of
     // its own behind it.
-    if let Some(n) = note {
-        if !n.mac.is_empty() {
-            embedded.push((40, n.mac.clone()));
-        }
+    if let Some(n) = note
+        && !n.mac.is_empty()
+    {
+        embedded.push((40, n.mac.clone()));
     }
     (token, embedded)
 }
