@@ -10,6 +10,14 @@
 //! `types.hal`. The method numbers are the order the interface declares
 //! them, from one, and the structures are the fields of those two files in
 //! the order and alignment HIDL gives them.
+//!
+//! A HIDL method answers with a status and then one structure holding
+//! every value it generates; a method that generates a single number
+//! writes that number where it falls instead. Each vec or string inside
+//! that structure is a buffer of its own, whose pointer the driver has
+//! already rewritten to point into this program's room. The scalars are
+//! read out of the structure itself, so no reply is walked argument by
+//! argument.
 
 use anyhow::{bail, Context, Result};
 use crate::token::Token;
@@ -59,6 +67,14 @@ const AUTH_TOKEN_BYTES: usize = 56;
 // security level with padding, and the vec holding its signature.
 const VERIFICATION_TOKEN_BYTES: usize = 56;
 
+// Where each generated value sits in the structure a method answers with.
+const BEGIN_OPERATION: usize = 24;
+const UPDATE_OUTPUT: usize = 24;
+const FINISH_OUTPUT: usize = 24;
+const UPGRADE_BLOB: usize = 8;
+const SOFTWARE_PARAMS: usize = 8;
+const HARDWARE_PARAMS: usize = 24;
+
 /// The older key service, already looked up in the hardware directory.
 pub struct Older<'a> {
     device: Handle<'a>,
@@ -74,14 +90,19 @@ impl<'a> Older<'a> {
     pub fn hardware(&self) -> Result<crate::keymint::Hardware> {
         let reply = self.device.transact(GET_HARDWARE_INFO, &Message::call(INTERFACE)).context("ask the key service about itself")?;
         let mut read = Answer::new(reply.bytes());
-        let security_level = read.i32().context("read the key hardware's security level")?;
-        let name = read.vec().context("read the key hardware's name")?;
-        let author = read.vec().context("read the key hardware's author")?;
+        read.status().context("ask the key service about itself")?;
+        let out = read.pointed().context("read what the key service said about itself")?;
+        if out.len() < 40 {
+            bail!("the key service said {} bytes about itself, and 40 is the least", out.len());
+        }
+        let security_level = i32::from_le_bytes(out[0..4].try_into().expect("four bytes"));
+        let name = read.pointed().context("read the key hardware's name")?;
+        let author = read.pointed().context("read the key hardware's author")?;
         Ok(crate::keymint::Hardware {
             version: 4,
             security_level,
-            name: String::from_utf8_lossy(name).trim_end_matches('\0').into_owned(),
-            author: String::from_utf8_lossy(author).trim_end_matches('\0').into_owned(),
+            name: String::from_utf8_lossy(name).trim_end_matches('\0').to_owned(),
+            author: String::from_utf8_lossy(author).trim_end_matches('\0').to_owned(),
         })
     }
 
@@ -94,17 +115,12 @@ impl<'a> Older<'a> {
         call.empty_vec();
         let reply = self.device.transact(GET_KEY_CHARACTERISTICS, &call).context("ask what the key may be used for")?;
         let mut read = Answer::new(reply.bytes());
-        error(&mut read).context("ask what the key may be used for")?;
-        let software = read.vec().context("read the key's software authorizations")?;
-        let hardware = read.vec().context("read the key's hardware authorizations")?;
-        let mut out = Vec::new();
-        for p in software.chunks_exact(PARAMETER_BYTES).chain(hardware.chunks_exact(PARAMETER_BYTES)) {
-            let tag = i32::from_le_bytes(p[0..4].try_into().expect("four bytes"));
-            let integer = u64::from_le_bytes(p[8..16].try_into().expect("eight bytes"));
-            let blob = u32::from_le_bytes(p[24..28].try_into().expect("four bytes"));
-            out.push((tag, if blob > 0 { blob as i64 } else { integer as i64 }));
-        }
-        Ok(out)
+        let out = checked(&mut read)
+            .context("ask what the key may be used for")?
+            .context("the key service answered no characteristics")?;
+        let mut all = key_parameters(out, SOFTWARE_PARAMS).context("read the key's software authorizations")?;
+        all.extend(key_parameters(out, HARDWARE_PARAMS).context("read the key's hardware authorizations")?);
+        Ok(all)
     }
 
     /// Keymaster 4.0 has no convertStorageKey. A phone whose fstab asks
@@ -149,9 +165,13 @@ impl<'a> Older<'a> {
         call.structure(token, embedded);
         let reply = self.device.transact(BEGIN, &call).context("start a decryption")?;
         let mut read = Answer::new(reply.bytes());
-        error(&mut read).context("start a decryption")?;
-        read.vec().context("read the parameters the decryption came back with")?;
-        read.u64().context("read the decryption the key service opened")
+        let out = checked(&mut read)
+            .context("start a decryption")?
+            .context("the key service answered no decryption")?;
+        if out.len() < BEGIN_OPERATION + 8 {
+            bail!("the decryption's answer is {} bytes, and {} is the least", out.len(), BEGIN_OPERATION + 8);
+        }
+        Ok(u64::from_le_bytes(out[BEGIN_OPERATION..BEGIN_OPERATION + 8].try_into().expect("eight bytes")))
     }
 
     fn upgrade(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
@@ -161,8 +181,10 @@ impl<'a> Older<'a> {
         call.vec_of(params, PARAMETER_BYTES, blobs);
         let reply = self.device.transact(UPGRADE_KEY, &call).context("renew the key")?;
         let mut read = Answer::new(reply.bytes());
-        error(&mut read).context("renew the key")?;
-        Ok(read.vec().context("read the renewed key")?.to_vec())
+        let out = checked(&mut read)
+            .context("renew the key")?
+            .context("the key service answered no renewed key")?;
+        bytes_in(out, UPGRADE_BLOB).context("read the renewed key")
     }
 
     fn update(&self, operation: u64, input: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
@@ -176,10 +198,10 @@ impl<'a> Older<'a> {
         call.structure(verified, embedded);
         let reply = self.device.transact(UPDATE, &call).context("feed the decryption")?;
         let mut read = Answer::new(reply.bytes());
-        error(&mut read).context("feed the decryption")?;
-        read.i32().context("read how much of the input was taken")?;
-        read.vec().context("read the parameters the decryption came back with")?;
-        Ok(read.vec().context("read what the decryption gave back")?.to_vec())
+        let out = checked(&mut read)
+            .context("feed the decryption")?
+            .context("the key service answered nothing to the decryption")?;
+        bytes_in(out, UPDATE_OUTPUT).context("read what the decryption gave back")
     }
 
     fn finish(&self, operation: u64, note: Option<&Token>) -> Result<Vec<u8>> {
@@ -194,32 +216,96 @@ impl<'a> Older<'a> {
         call.structure(verified, embedded);
         let reply = self.device.transact(FINISH, &call).context("close the decryption")?;
         let mut read = Answer::new(reply.bytes());
-        error(&mut read).context("close the decryption, which is where a wrong key is refused")?;
-        read.vec().context("read the parameters the decryption came back with")?;
-        Ok(read.vec().context("read what the decryption ended with")?.to_vec())
+        let out = checked(&mut read)
+            .context("close the decryption, which is where a wrong key is refused")?
+            .context("the key service answered nothing to the decryption")?;
+        bytes_in(out, FINISH_OUTPUT).context("read what the decryption ended with")
     }
 
     fn abort(&self, operation: u64) -> Result<()> {
         let mut call = Message::call(INTERFACE);
         call.u64(operation);
         let reply = self.device.transact(ABORT, &call).context("drop the decryption")?;
-        error(&mut Answer::new(reply.bytes())).context("drop the decryption")
+        let mut read = Answer::new(reply.bytes());
+        checked(&mut read).context("drop the decryption")?;
+        Ok(())
     }
 }
 
-/// The first number a Keymaster method answers is its own error code,
-/// not a binder status. It is given back as a service's own refusal, so
-/// the caller can act on KEY_REQUIRES_UPGRADE just as it does with a
-/// newer key service.
-fn error(read: &mut Answer<'_>) -> Result<()> {
-    let code = read.i32().context("read how the key service answered")?;
-    if code == OK {
-        return Ok(());
+/// Read the status and the structure a method answers with, and check the
+/// error code that opens it. A method that answers with a single number
+/// has no structure, and its number is read where it falls. The code is
+/// given back as the service's own refusal, so a caller can act on
+/// KEY_REQUIRES_UPGRADE just as it does with a newer key service.
+fn checked<'a>(read: &mut Answer<'a>) -> Result<Option<&'a [u8]>> {
+    read.status().context("read whether the call went through")?;
+    let out = match read.peek_address() {
+        true => Some(read.pointed().context("read what the service answered")?),
+        false => None,
+    };
+    let code = match out {
+        Some(o) => {
+            if o.len() < 4 {
+                bail!("the service answered {} bytes", o.len());
+            }
+            i32::from_le_bytes(o[0..4].try_into().expect("four bytes"))
+        }
+        None => read.i32().context("read how the key service answered")?,
+    };
+    if code != OK {
+        return Err(status::Fault::Service { code, said: String::new() }.into());
     }
-    Err(status::Fault::Service { code, said: String::new() }.into())
+    Ok(out)
 }
 
-/// A vec<uint8_t> that may be empty. An empty one has only its frame.
+/// The bytes a vec<uint8_t> in an answered structure points at. Its
+/// header is sixteen bytes: the pointer, the count, then a byte saying
+/// whether it owns the bytes and three of padding. The driver has already
+/// rewritten the pointer.
+fn bytes_in(out: &[u8], header: usize) -> Result<Vec<u8>> {
+    if out.len() < header + 12 {
+        bail!("the service answered {} bytes, too few for a vec at {header}", out.len());
+    }
+    let at = u64::from_le_bytes(out[header..header + 8].try_into().expect("eight bytes"));
+    let count = u32::from_le_bytes(out[header + 8..header + 12].try_into().expect("four bytes")) as usize;
+    if at == 0 || count == 0 {
+        return Ok(Vec::new());
+    }
+    if count > 16 * 1024 * 1024 {
+        bail!("the service answered a vec of {count} bytes");
+    }
+    Ok(unsafe { std::slice::from_raw_parts(at as *const u8, count) }.to_vec())
+}
+
+/// The tags of a vec<KeyParameter> in an answered structure. Each
+/// parameter is thirty-two bytes: the tag, the integer or enum value in
+/// its union, and the vec for a blob, whose length is all the caller
+/// wants of it here.
+fn key_parameters(out: &[u8], header: usize) -> Result<Vec<(i32, i64)>> {
+    if out.len() < header + 12 {
+        bail!("the service answered {} bytes, too few for a vec at {header}", out.len());
+    }
+    let at = u64::from_le_bytes(out[header..header + 8].try_into().expect("eight bytes"));
+    let count = u32::from_le_bytes(out[header + 8..header + 12].try_into().expect("four bytes")) as usize;
+    let mut all = Vec::new();
+    if at == 0 || count == 0 {
+        return Ok(all);
+    }
+    if count > 1 << 20 {
+        bail!("the service answered {count} key parameters");
+    }
+    let raw = unsafe { std::slice::from_raw_parts(at as *const u8, count * PARAMETER_BYTES) };
+    for p in raw.chunks_exact(PARAMETER_BYTES) {
+        let tag = i32::from_le_bytes(p[0..4].try_into().expect("four bytes"));
+        let integer = u64::from_le_bytes(p[8..16].try_into().expect("eight bytes"));
+        let blob = u32::from_le_bytes(p[24..28].try_into().expect("four bytes"));
+        all.push((tag, if blob > 0 { blob as i64 } else { integer as i64 }));
+    }
+    Ok(all)
+}
+
+/// A vec<uint8_t> that may be empty. An empty one has only its frame and
+/// a zero-length buffer embedded in it.
 fn bytes(call: &mut Message, data: &[u8]) {
     if data.is_empty() {
         call.empty_vec();

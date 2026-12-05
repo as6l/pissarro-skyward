@@ -281,6 +281,15 @@ impl<'a> Answer<'a> {
         Ok(self.take(4)?[0] != 0)
     }
 
+    /// Whether the next thing among the values is an address. A method
+    /// that answers with several things writes one structure holding all
+    /// of them as an address; one that answers with a single number writes
+    /// that number where it falls. The two are told apart here.
+    pub fn peek_address(&self) -> bool {
+        self.at + ADDRESS_BYTES <= self.data.len()
+            && u32::from_le_bytes(self.data[self.at..self.at + 4].try_into().expect("four bytes")) == ADDRESS
+    }
+
     /// The bytes an address in the reply points at. The driver has already
     /// moved them into this program's own room and rewritten the address,
     /// so they are read where they lie.
@@ -397,7 +406,12 @@ mod tests {
                     _ => unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec(),
                 };
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
-                assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
+                // An address that sits inside another now says where in
+                // its parent its pointer is; it is zero only for one that
+                // sits inside nothing. The recovery needs that offset to
+                // describe a structure's own vecs.
+                let within = u64::from_le_bytes(raw[32..40].try_into().unwrap());
+                assert!((flags == 0 && within == 0) || flags == INSIDE_ANOTHER, "an address inside another says where in it");
                 (flags, inside, bytes)
             })
             .collect()
