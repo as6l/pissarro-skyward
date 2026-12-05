@@ -388,7 +388,14 @@ mod tests {
                 let points = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 let length = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
-                let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
+                // An empty vec or an empty string's child buffer has a
+                // null pointer and no bytes. A slice cannot be made from
+                // a null pointer even when its length is zero, so what it
+                // holds is read as nothing rather than as a slice.
+                let bytes = match (points, length) {
+                    (0, _) | (_, 0) => Vec::new(),
+                    _ => unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec(),
+                };
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
                 assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
                 (flags, inside, bytes)
