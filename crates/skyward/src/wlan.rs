@@ -43,6 +43,9 @@ const WIFI: u32 = 1010;
 /// loading meanwhile.
 const INTERFACE_WAIT: Duration = Duration::from_secs(20);
 
+/// How often the interface is looked for, and asked to be taken up.
+const INTERFACE_POLL: Duration = Duration::from_millis(100);
+
 /// How long the chip's own settings may take to be written once the
 /// driver's node is there, which the phone's assistant does.
 const SETTINGS_WAIT: Duration = Duration::from_secs(20);
@@ -787,7 +790,7 @@ fn bring_up_driver(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
             }
             let again = Instant::now() + WRITE_AGAIN;
             while !net.exists() && Instant::now() < again && Instant::now() < until {
-                thread::sleep(Duration::from_millis(100));
+                thread::sleep(INTERFACE_POLL);
             }
         }
         let _ = skyward_sys::kmsg(&format!(
@@ -802,7 +805,25 @@ fn bring_up_driver(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
             }
         }
     }
-    iface::set_up(&cfg.interface, true)
+    // The driver makes its interface before it will take it up: on a cold
+    // start it is still handing the chip its firmware, and the open answers
+    // busy until that ends, seconds after the interface appears. Waiting
+    // for the interface alone left the first try to fail, and the screen to
+    // say so until the WLAN was asked for a second time.
+    let until = Instant::now() + INTERFACE_WAIT;
+    loop {
+        match iface::set_up(&cfg.interface, true) {
+            Ok(()) => return Ok(()),
+            Err(e) if !still_coming_up(&e) || Instant::now() >= until => return Err(e),
+            Err(_) => thread::sleep(INTERFACE_POLL),
+        }
+    }
+}
+
+/// Whether what the driver answered says it has the interface but is not
+/// ready to have it taken up yet.
+fn still_coming_up(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| io.raw_os_error() == Some(libc::EBUSY))
 }
 
 /// Bring the interface up and have the phone's own supplicant look for
