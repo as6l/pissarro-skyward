@@ -164,7 +164,13 @@ fn main() -> Result<()> {
             // A boot-as-recovery phone keeps its recovery in boot_a/boot_b,
             // not in the partition the image's own format would suggest.
             let partition = cfg.device.recovery_partition.as_str();
-            let footed = avb::footed(&bytes, partition, size, &Sha256::digest(&bytes))?;
+            // The bootloader holds the rollback index of each partition
+            // against the one stored on the phone: the stock recovery set
+            // the bar the built recovery has to keep up with, as an index
+            // below it is refused as a rollback even unlocked.
+            let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
+                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+            let footed = avb::footed(&bytes, partition, size, &Sha256::digest(&bytes), rollback_index)?;
             std::fs::write(&out, &footed).with_context(|| format!("write {}", out.display()))?;
             println!(
                 "wrote {} ({} bytes of image, {} bytes in all, ending in an unsigned {partition} footer)",
