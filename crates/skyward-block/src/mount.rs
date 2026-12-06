@@ -173,7 +173,12 @@ mod sys {
             }
             let e = os_error();
             match e.raw_os_error() {
-                Some(libc::EINVAL | libc::ENODEV) => refused.push(format!("{fs}: {e}")),
+                // A filesystem that is not this one says so with EINVAL or
+                // ENODEV on a newer kernel, and with EIO on a 4.14 vendor
+                // kernel asked to read an ext4 image as erofs. Trying the
+                // next is harmless: if none takes it, all the answers are
+                // given below.
+                Some(libc::EINVAL | libc::ENODEV | libc::EIO | libc::ENOTBLK) => refused.push(format!("{fs}: {e}")),
                 _ => {
                     return Err(e).with_context(|| format!("mount {} on {} as {fs}", device.display(), target.display()))
                 }

@@ -19,6 +19,10 @@ pub mod wipe;
 
 #[cfg(target_os = "android")]
 mod ffs;
+// Kept on every target: the crate's cargo lint denies a dependency no
+// target of it uses, and the boot-image layout belongs to this crate as
+// much as the install that keeps it does.
+pub mod reflash;
 #[cfg(target_os = "android")]
 mod run;
 

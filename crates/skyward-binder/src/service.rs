@@ -85,9 +85,23 @@ pub fn version(service: &crate::driver::Handle, interface: &str) -> Result<i32> 
 #[cfg(target_os = "android")]
 pub fn find<'a>(binder: &'a crate::driver::Binder, name: &str) -> Result<Option<crate::driver::Handle<'a>>> {
     let directory = binder.directory()?;
-    let mut call = Parcel::call(DIRECTORY);
-    call.string(name);
-    let reply = directory.transact(methods()?.check_service, &call).with_context(|| format!("look up {name}"))?;
+    // A directory built with libbinder's recovery mark turns away a call
+    // opened with the system one, answering the driver's unknown error.
+    // Ask once more with the recovery mark where that is what it wants, so
+    // a build need not know beforehand which directory it will start.
+    let mut recovery = false;
+    let reply = loop {
+        let mut call = Parcel::call(DIRECTORY);
+        call.string(name);
+        match directory.transact(methods()?.check_service, &call) {
+            Ok(reply) => break reply,
+            Err(e) if !recovery && format!("{e:#}").contains("-2147483647") => {
+                crate::parcel::use_recovery_header();
+                recovery = true;
+            }
+            Err(e) => return Err(e).with_context(|| format!("look up {name}")),
+        }
+    };
     let mut read = reply.read();
     status::ok(&mut read).with_context(|| format!("look up {name}"))?;
     match read.object().with_context(|| format!("read what the directory answered for {name}"))? {

@@ -2,7 +2,7 @@
 //! for good: it is signed with the keys the phone takes its updates signed
 //! with, says it is for this phone, and lists the partitions to discard.
 
-use crate::package::{Metadata, Phone};
+use crate::package::{listed, Metadata, Phone};
 use crate::signature::{self, Verdict};
 use crate::Refusal;
 use anyhow::{Context, Result};
@@ -73,12 +73,12 @@ fn check(metadata: &Metadata, phone: &Phone, tags: &str) -> Result<(), Refusal> 
         return Err(Refusal::NotBrick(kind.to_string()));
     }
     let devices = metadata.get("pre-device").unwrap_or_default();
-    if !devices.split('|').any(|name| name.trim() == phone.device) {
+    if !listed(&phone.device, devices) {
         return Err(Refusal::OtherDevice(devices.to_string()));
     }
     match metadata.get("serialno") {
         Some(serials) => {
-            if !serials.split('|').any(|serial| serial.trim() == phone.serial) {
+            if !listed(&phone.serial, serials) {
                 return Err(Refusal::OtherSerial);
             }
         }
@@ -132,6 +132,13 @@ mod tests {
         assert_eq!(check(&other, &phone(), "test-keys"), Err(Refusal::OtherDevice("aurora|dagger".into())));
         let serials = metadata(&["ota-type=BRICK", "pre-device=ishtar", "serialno=1234abcd"]);
         assert_eq!(check(&serials, &phone(), "test-keys"), Err(Refusal::OtherSerial));
+    }
+
+    #[test]
+    fn a_comma_separated_list_of_devices_names_this_phone() {
+        let m = metadata(&["ota-type=BRICK", "pre-device=pissarro,pissarropro,pissarroin", "serialno=2674dc3e"]);
+        let pissarro = Phone { device: "pissarro".into(), serial: "2674dc3e".into(), installed: None };
+        assert_eq!(check(&m, &pissarro, "test-keys"), Ok(()));
     }
 
     #[test]

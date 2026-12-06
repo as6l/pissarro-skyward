@@ -286,7 +286,9 @@ impl App {
         match s {
             Screen::Mount => vec![Effect::ReadMounts],
             Screen::Filesystems => vec![Effect::ReadFilesystems],
-            Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
+            // Asking the slots is the slot page's own work, and the reboot
+            // page asks only where that row is drawn.
+            Screen::Slot | Screen::Reboot if self.state.slot_page => vec![Effect::ReadSlots],
             Screen::Systems => vec![Effect::ReadSystems],
             Screen::Restore => vec![self.find_backups()],
             Screen::Files => vec![Effect::ReadDir(self.state.files.path.clone())],

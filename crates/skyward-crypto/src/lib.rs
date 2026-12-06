@@ -13,6 +13,8 @@ pub mod data;
 #[cfg(target_os = "android")]
 pub mod keymint;
 #[cfg(target_os = "android")]
+pub mod keymaster4;
+#[cfg(target_os = "android")]
 pub mod keystore2;
 
 #[cfg(target_os = "android")]

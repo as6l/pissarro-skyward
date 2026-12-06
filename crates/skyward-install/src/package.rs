@@ -179,9 +179,12 @@ pub fn check(update: &Update, phone: &Phone) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Whether `name` is one of the `|`-separated names in `list`.
-fn listed(name: &str, list: &str) -> bool {
-    list.split('|').any(|n| n.trim() == name)
+/// Whether `name` is one of the names in `list`. AOSP writes a legacy
+/// `pre-device` or `serialno` of several names joined with `|`; the OTA
+/// packages of some builds join the same names with commas instead, so
+/// both separators are read. Names around them may carry spaces.
+pub(crate) fn listed(name: &str, list: &str) -> bool {
+    list.split([',', '|']).any(|n| n.trim() == name)
 }
 
 #[cfg(test)]
@@ -253,6 +256,27 @@ METADATA_SIZE=1024
         assert_eq!(check(&update_with(&ours, PROPERTIES_TEXT), &phone()), Ok(()));
         let block = METADATA_TEXT.replace("ota-type=AB", "ota-type=BLOCK");
         assert_eq!(check(&update_with(&block, PROPERTIES_TEXT), &phone()), Err(Refusal::NotAb("BLOCK".into())));
+    }
+
+    #[test]
+    fn a_comma_separated_list_of_devices_names_this_phone() {
+        // The pissarro builds name every variant of the phone in one
+        // `pre-device` value, joined with commas. `ishtar` is not among
+        // them, so this phone is a pissarro for the check.
+        let devices = "pissarro,pissarropro,pissarropro_ss,pissarropro_ds,pissarroin,pissarroinpro";
+        let many = METADATA_TEXT.replace("pre-device=ishtar", &format!("pre-device={devices}"));
+        let pissarro = Phone { device: "pissarro".into(), installed: None, ..phone() };
+        assert_eq!(check(&update_with(&many, PROPERTIES_TEXT), &pissarro), Ok(()));
+        // The `|` form AOSP writes, and a single name, keep working.
+        let bars = METADATA_TEXT.replace("pre-device=ishtar", "pre-device=aurora|dagger|pissarro");
+        assert_eq!(check(&update_with(&bars, PROPERTIES_TEXT), &pissarro), Ok(()));
+        assert_eq!(
+            check(&update_with(METADATA_TEXT, PROPERTIES_TEXT), &pissarro),
+            Err(Refusal::OtherDevice("ishtar".into()))
+        );
+        // A serial list written the same way is read the same way.
+        let serial = format!("{METADATA_TEXT}serialno=abc,2674dc3e\n");
+        assert_eq!(check(&update_with(&serial, PROPERTIES_TEXT), &phone()), Ok(()));
     }
 
     #[test]

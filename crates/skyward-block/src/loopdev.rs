@@ -15,6 +15,11 @@ mod android {
 
     const GET_FREE: u32 = 0x4C82;
     const CONFIGURE: u32 = 0x4C0A;
+    /// A 4.14 vendor kernel has no LOOP_CONFIGURE. It takes the file and
+    /// its settings in two calls, as the kernel has done all along.
+    const SET_FD: u32 = 0x4C00;
+    const CLEAR_FD: u32 = 0x4C01;
+    const SET_STATUS64: u32 = 0x4C04;
 
     /// The device only ever reads. It stays pointed at the file until the
     /// recovery ends, which is as long as anything mounted from it lasts.
@@ -69,7 +74,25 @@ mod android {
         config.info.size_limit = length;
         config.info.flags = READ_ONLY;
         if unsafe { libc::ioctl(device.as_raw_fd(), CONFIGURE as libc::Ioctl, &mut config) } < 0 {
-            return Err(std::io::Error::last_os_error()).with_context(|| format!("point {} at {}", path.display(), file.display()));
+            let refused = std::io::Error::last_os_error();
+            if refused.raw_os_error() != Some(libc::EINVAL) {
+                return Err(refused).with_context(|| format!("point {} at {}", path.display(), file.display()));
+            }
+            // LOOP_CONFIGURE arrived after 4.14. Bind the file first, then
+            // give the kernel the same offset, length and read-only mark
+            // through the older call, whose structure Info is laid out as.
+            if unsafe { libc::ioctl(device.as_raw_fd(), SET_FD as libc::Ioctl, backing.as_raw_fd()) } < 0 {
+                return Err(std::io::Error::last_os_error()).with_context(|| format!("point {} at {}", path.display(), file.display()));
+            }
+            let mut info: Info = unsafe { std::mem::zeroed() };
+            info.offset = offset;
+            info.size_limit = length;
+            info.flags = READ_ONLY;
+            if unsafe { libc::ioctl(device.as_raw_fd(), SET_STATUS64 as libc::Ioctl, &mut info) } < 0 {
+                let refused = std::io::Error::last_os_error();
+                unsafe { libc::ioctl(device.as_raw_fd(), CLEAR_FD as libc::Ioctl) };
+                return Err(refused).with_context(|| format!("say how much of {} {} reads", path.display(), file.display()));
+            }
         }
         Ok(path)
     }

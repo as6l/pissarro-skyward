@@ -372,7 +372,8 @@ fn main() -> Result<()> {
         #[cfg(target_os = "android")]
         Cmd::Keymint { key, alias } => {
             let binder = skyward_binder::driver::Binder::open()?;
-            let service = skyward_crypto::keymint::KeyMint::open(&binder)?;
+            let hardware = skyward_binder::driver::Binder::hardware().ok();
+            let service = skyward_crypto::keymint::KeyMint::open(&binder, hardware.as_ref())?;
             let hw = service.hardware()?;
             println!("keymint {} version {} at security level {} by {}", hw.name, hw.version, hw.security_level, hw.author);
             if let Some(alias) = alias {
@@ -432,10 +433,11 @@ fn main() -> Result<()> {
         Cmd::Data { credential, close: false } => {
             use skyward_crypto::data;
             let binder = skyward_binder::driver::Binder::open()?;
+            let hardware = skyward_binder::driver::Binder::hardware().ok();
             // A partition the phone's table has encrypted in no way opens
             // with no key service.
             let service = match data::keyed()? {
-                true => Some(skyward_crypto::keymint::KeyMint::open(&binder)?),
+                true => Some(skyward_crypto::keymint::KeyMint::open(&binder, hardware.as_ref())?),
                 false => None,
             };
             let opening = data::open_without_credential(service.as_ref())?;
@@ -554,6 +556,14 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 /// be made out, the phone's devices are up before that is said.
 #[cfg(target_os = "android")]
 fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Found>) -> Result<()> {
+    // Some recoveries start a service directory built with libbinder's
+    // recovery mark; calls opened with the system one are turned away before
+    // anything is looked up in it. Say the word before the first call,
+    // whichever of the programs makes it.
+    if cfg.device.recovery_binder_header {
+        skyward_binder::parcel::use_recovery_header();
+        let _ = skyward_sys::kmsg("calls to the service directory carry the recovery's binder header");
+    }
     // The driver's own filesystem holds the nodes the hardware services
     // are reached by, and the phone's init may have mounted it only to
     // reset the data partition.
@@ -578,25 +588,54 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         skyward_sys::kmsg(&format!("logd not started: {e:#}"))?;
     }
     let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
-    // The drivers ask for their firmware by name, and the kernel looks only
-    // in folders of its own unless told to pass on what it does not find
-    // there to ueventd, which looks in the recovery's firmware folders.
-    std::fs::write(FIRMWARE_FALLBACK, "1").with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;
-    if let Some(firmware) = &cfg.firmware {
-        mount_firmware(&firmware.partition)?;
+    // The drivers ask for their firmware by name, and a GKI kernel looks
+    // only in folders of its own unless told to pass on what it does not
+    // find there to ueventd. A 4.14 vendor kernel has no such switch at
+    // all: it reads the firmware from the vendor partition already mounted.
+    //
+    // None of the steps below is worth losing the rest to. Each is said in
+    // the kernel log where it does not come off, and the programs after it
+    // are started all the same: a recovery that cannot bring up every
+    // device can still bring up the ones it can.
+    if let Err(e) = std::fs::write(FIRMWARE_FALLBACK, "1") {
+        let _ = skyward_sys::kmsg(&format!("the kernel has no {FIRMWARE_FALLBACK}: {e:#}"));
+    }
+    if let Some(firmware) = &cfg.firmware
+        && let Err(e) = mount_firmware(&firmware.partition)
+    {
+        let _ = skyward_sys::kmsg(&format!("the firmware partition is not mounted: {e:#}"));
     }
     for name in &cfg.partitions.mounted {
-        let at = skyward_block::fstab::mount(name)?;
-        skyward_sys::kmsg(&format!("{name} is mounted on {}", at.display()))?;
+        match skyward_block::fstab::mount(name) {
+            Ok(at) => {
+                let _ = skyward_sys::kmsg(&format!("{name} is mounted on {}", at.display()));
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("{name} is not mounted: {e:#}"));
+            }
+        }
     }
-    for path in load_modules(cfg, &cfg.modules.load)? {
-        skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+    match load_modules(cfg, &cfg.modules.load) {
+        Ok(paths) => {
+            for path in paths {
+                let _ = skyward_sys::kmsg(&format!("loaded {}", path.display()));
+            }
+        }
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("the kernel modules are not loaded: {e:#}"));
+        }
     }
     if !cfg.owners.is_empty() {
-        let given = handover::give(&cfg.owners, FILES_MADE)?;
-        skyward_sys::kmsg(&format!("{} of the phone's own files handed to the accounts its init gives them", given.handed))?;
-        if !given.missing.is_empty() {
-            skyward_sys::kmsg(&format!("{} of them the kernel made none of this boot: {}", given.missing.len(), given.missing.join(", ")))?;
+        match handover::give(&cfg.owners, FILES_MADE) {
+            Ok(given) => {
+                let _ = skyward_sys::kmsg(&format!("{} of the phone's own files handed to the accounts its init gives them", given.handed));
+                if !given.missing.is_empty() {
+                    let _ = skyward_sys::kmsg(&format!("{} of them the kernel made none of this boot: {}", given.missing.len(), given.missing.join(", ")));
+                }
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("the phone's own files are not handed over: {e:#}"));
+            }
         }
     }
     // What the phone describes is known wherever its partitions could be
@@ -612,8 +651,12 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     let programs = || services.iter().map(|p| &p.service).chain(&key_programs);
     let hardware: Vec<String> = programs().filter_map(|s| s.ready_hardware_service.clone()).collect();
     if !hardware.is_empty() {
-        secure::prepare_hardware_directory(&hardware)?;
-        skyward_sys::kmsg("the directory for the phone's hardware services can run")?;
+        match secure::prepare_hardware_directory(&hardware) {
+            Ok(()) => skyward_sys::kmsg("the directory for the phone's hardware services can run")?,
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("the directory for the phone's hardware services cannot run: {e:#}"));
+            }
+        }
     }
     // A program that registers with the service directory needs the
     // directory to know the phone describes what it registers, and so does
@@ -634,19 +677,38 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     let mut told = registering.clone();
     told.extend(described.into_iter().filter(|name| !registering.contains(name)));
     if !told.is_empty() {
-        secure::publish_descriptions(&told)?;
-        skyward_sys::kmsg(&format!("the service directory is told of {} of the phone's own services", told.len()))?;
+        match secure::publish_descriptions(&told) {
+            Ok(()) => skyward_sys::kmsg(&format!("the service directory is told of {} of the phone's own services", told.len()))?,
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("the service directory is not told of the phone's own services: {e:#}"));
+            }
+        }
     }
-    let libraries = secure::libraries()?;
+    let libraries = secure::libraries().unwrap_or_else(|e| {
+        let _ = skyward_sys::kmsg(&format!("the phone's own libraries are not open: {e:#}"));
+        None
+    });
     if let Some(dir) = &libraries {
         skyward_sys::kmsg(&format!("the phone's own libraries are at {}", dir.display()))?;
     }
-    services::start(&services, libraries.as_deref())?;
-    let steps = found.context("make out from the phone's partitions how its keys are used")?;
-    for line in keys::describe(&steps) {
-        skyward_sys::kmsg(&format!("for the phone's keys: {}", line.replace("\n  ", ", ")))?;
+    if let Err(e) = services::start(&services, libraries.as_deref()) {
+        let _ = skyward_sys::kmsg(&format!("the phone's own programs are not all started: {e:#}"));
     }
-    keys::start(&steps, &module_folders(cfg)?)?;
+    let steps = match found {
+        Ok(steps) => Some(steps),
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("how the phone uses its keys is not known: {e:#}"));
+            None
+        }
+    };
+    if let Some(steps) = steps {
+        for line in keys::describe(&steps) {
+            skyward_sys::kmsg(&format!("for the phone's keys: {}", line.replace("\n  ", ", ")))?;
+        }
+        if let Err(e) = keys::start(&steps, &module_folders(cfg)?) {
+            let _ = skyward_sys::kmsg(&format!("the phone's key programs are not all started: {e:#}"));
+        }
+    }
     agree_on_the_notes_key(&registering)
 }
 

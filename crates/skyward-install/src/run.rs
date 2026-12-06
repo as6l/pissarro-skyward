@@ -965,7 +965,16 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     // the recovery of the slot that starts next, which a package that
     // installs to the other slot switches to.
     if let Some(kept) = &kept {
-        reflash(ctx, kept, skyward_vab::boot::next_slot().context("ask which slot starts next"));
+        // A phone whose recovery rides in boot has two boot images, and
+        // both keep this recovery's ramdisk. Which of them starts next does
+        // not choose one over the other, and asking boot control for it
+        // would only fail where that service is not running.
+        let next = if ctx.options.recovery_partition == "boot" {
+            Ok(slot)
+        } else {
+            skyward_vab::boot::next_slot().context("ask which slot starts next")
+        };
+        reflash(ctx, kept, next);
     }
     let (code, wipe_cache) = ran?;
     Ok(Done::Script { code, wipe_cache })

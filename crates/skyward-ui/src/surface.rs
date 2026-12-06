@@ -890,7 +890,11 @@ pub mod kms {
             }
             if self.power == Power::Off {
                 req.add_property(self.crtc, self.active, property::Value::Boolean(true));
-                req.add_property(self.crtc, self.mode_id, self.preferred);
+                // Wake in the fastest mode in this one modeset. Coming on
+                // in the preferred mode and switching the rate in a second
+                // modeset leaves some MTK display drivers with the panel
+                // dark and the commit waiting for a flip that never comes.
+                req.add_property(self.crtc, self.mode_id, self.fastest.unwrap_or(self.preferred));
                 if let Some((id, setup)) = self.spr {
                     req.add_property(self.crtc, id, setup);
                 }
@@ -899,7 +903,9 @@ pub mod kms {
             self.settle()?;
             self.card.atomic_commit(flags, req).context(if self.power == Power::On { "flip" } else { "turn the display on" })?;
             if self.power == Power::Off {
-                self.slow = self.fastest.is_some();
+                // Already at its fastest, so nothing to switch on the
+                // next frame.
+                self.slow = false;
             }
             self.power = Power::On;
             self.flipping = true;

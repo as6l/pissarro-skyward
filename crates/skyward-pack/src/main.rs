@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 mod avb;
 mod described;
+mod libraries;
 
-use skyward_bootimg::{BootImage, Ramdisk, VendorBootImage};
+use skyward_bootimg::{legacy, BootImage, Compression, LegacyBootImage, Ramdisk, VendorBootImage};
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -111,6 +112,17 @@ enum Cmd {
         /// The folder to write the files under, which is not there yet.
         #[arg(long)]
         out: PathBuf,
+    },    /// Take the libraries the phone's own programs ask for out of the
+    /// stock build's full update package, so a build on a newer stock
+    /// package carries the libraries that package holds. Each is written
+    /// under `out` by its own name, for the packer to put in the ramdisk.
+    Libraries {
+        /// The device configuration, devices/<codename>.toml.
+        #[arg(long)]
+        config: PathBuf,
+        /// The folder to write the libraries under.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -125,7 +137,8 @@ fn main() -> Result<()> {
         }
         Cmd::Repack { image, out } => {
             let mut img = Image::read(&image)?;
-            let ramdisk = Ramdisk::decode(img.ramdisk())?.encode()?;
+            let format = Compression::of(img.ramdisk());
+            let ramdisk = Ramdisk::decode(img.ramdisk())?.encode_as(format)?;
             img.set_ramdisk(ramdisk)?;
             let bytes = img.to_bytes()?;
             std::fs::write(&out, &bytes).with_context(|| format!("write {}", out.display()))?;
@@ -138,18 +151,19 @@ fn main() -> Result<()> {
             write(&out, &img, &img.to_bytes()?)
         }
         Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, add, out } => {
-            let size = partition_size(&stock)?;
-            skyward_config::DeviceConfig::load(&config)?;
+            let cfg = skyward_config::DeviceConfig::load(&config)?;
+            let size = partition_size(&stock, cfg.stock.as_ref().and_then(|s| s.partition_size))?;
             let mut img = Image::read(&stock)?;
+            let format = Compression::of(img.ramdisk());
             let mut rd = Ramdisk::decode(img.ramdisk())?;
             let files = Packed { binary: &binary, system_init: &system_init, config: &config, font: &font, mono: &mono, mono_license: &mono_license };
-            edit_ramdisk(&mut rd, &stock, &files, &add)?;
-            img.set_ramdisk(rd.encode()?)?;
+            edit_ramdisk(&mut rd, &stock, &files, &add, &cfg.properties)?;
+            img.set_ramdisk(rd.encode_as(format)?)?;
             let bytes = img.to_bytes()?;
-            let partition = match img {
-                Image::Boot(_) => "recovery",
-                Image::Vendor(_) => "vendor_boot",
-            };
+            // The AVB footer names the partition the image really lives in.
+            // A boot-as-recovery phone keeps its recovery in boot_a/boot_b,
+            // not in the partition the image's own format would suggest.
+            let partition = cfg.device.recovery_partition.as_str();
             let footed = avb::footed(&bytes, partition, size, &Sha256::digest(&bytes))?;
             std::fs::write(&out, &footed).with_context(|| format!("write {}", out.display()))?;
             println!(
@@ -163,7 +177,7 @@ fn main() -> Result<()> {
         Cmd::Stock { config, out } => {
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             let stock = cfg.stock.as_ref().with_context(|| format!("{} names no stock build", config.display()))?;
-            println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
+            println!("version={}\npackage={}\nimage={}\nrecovery={}", stock.version, stock.package, stock.image.as_deref().unwrap_or("(none)"), stock.recovery);
             match out {
                 Some(out) => take_stock_recovery(stock, &cfg.device.recovery_partition, &out),
                 None => Ok(()),
@@ -173,6 +187,10 @@ fn main() -> Result<()> {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
             described::take(&stock.package, &partitions, &out)
+        }
+        Cmd::Libraries { config, out } => {
+            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            libraries::take(&stock.package, &out)
         }
     }
 }
@@ -185,6 +203,22 @@ fn main() -> Result<()> {
 fn take_stock_recovery(stock: &skyward_config::Stock, partition: &str, out: &Path) -> Result<()> {
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
+    // A local copy of the partition is used as it is; its SHA-256 is held
+    // against the configuration just as a downloaded one's is. It lets a
+    // phone running a system other than the stock one build on its own
+    // kernel, which is the one its vendor programs were started against.
+    if let Some(image) = &stock.image {
+        let bytes = std::fs::read(image).with_context(|| format!("read {image}"))?;
+        let sum = hex::encode(Sha256::digest(&bytes));
+        ensure!(
+            sum == stock.recovery,
+            "{image} has the SHA-256 {sum}, where the configuration names {}",
+            stock.recovery
+        );
+        std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+        println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), bytes.len());
+        return Ok(());
+    }
     // Taken out beside where it goes, so it is moved there whole.
     let work = tempfile::Builder::new().prefix(".stock").tempdir_in(parent).with_context(|| format!("make a folder in {}", parent.display()))?;
     let payload = unpayload::Payload::open_url(&stock.package).with_context(|| format!("open {}", stock.package))?;
@@ -209,20 +243,26 @@ fn take_stock_recovery(stock: &skyward_config::Stock, partition: &str, out: &Pat
 
 /// The size of the partition `stock` fills: all of it, as the phone and a
 /// full update package hold it, which its AVB footer ends.
-fn partition_size(stock: &Path) -> Result<usize> {
+fn partition_size(stock: &Path, given: Option<usize>) -> Result<usize> {
     let mut file = File::open(stock).with_context(|| format!("open {}", stock.display()))?;
-    let size = file.metadata().with_context(|| format!("stat {}", stock.display()))?.len();
+    let len = file.metadata().with_context(|| format!("stat {}", stock.display()))?.len();
     let mut magic = [0u8; 4];
-    if size >= 64 {
-        file.seek(SeekFrom::Start(size - 64)).with_context(|| format!("seek in {}", stock.display()))?;
+    if len >= 64 {
+        file.seek(SeekFrom::Start(len - 64)).with_context(|| format!("seek in {}", stock.display()))?;
         file.read_exact(&mut magic).with_context(|| format!("read {}", stock.display()))?;
     }
-    ensure!(
-        &magic == b"AVBf",
-        "{} does not end in an AVB footer; give the whole recovery partition, as the phone or a full update package holds it",
-        stock.display()
-    );
-    Ok(usize::try_from(size)?)
+    let size = if &magic == b"AVBf" {
+        usize::try_from(len)?
+    } else {
+        let size = given.with_context(|| format!("{} does not end in an AVB footer; give the whole recovery partition, as the phone or a full update package holds it, or name its size in [stock] partition_size", stock.display()))?;
+        ensure!(
+            size >= usize::try_from(len)? + 64,
+            "[stock] partition_size: {} leaves no room for {} bytes of image and the AVB footer",
+            size, len
+        );
+        size
+    };
+    Ok(size)
 }
 
 /// What a recovery image says about the build it is: the version and patch
@@ -261,6 +301,9 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
 /// as MediaTek phones whose recovery rides there use.
 enum Image {
     Boot(BootImage),
+    /// A boot image of header version 0, 1 or 2: the older layout, whose
+    /// recovery rides in boot on a phone without a recovery partition.
+    Legacy(LegacyBootImage),
     Vendor(VendorBootImage),
 }
 
@@ -273,6 +316,8 @@ impl Image {
     fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.starts_with(b"VNDRBOOT") {
             Ok(Image::Vendor(VendorBootImage::parse(bytes)?))
+        } else if legacy::is_legacy(bytes) {
+            Ok(Image::Legacy(LegacyBootImage::parse(bytes)?))
         } else {
             Ok(Image::Boot(BootImage::parse(bytes)?))
         }
@@ -281,6 +326,7 @@ impl Image {
     fn ramdisk(&self) -> &[u8] {
         match self {
             Image::Boot(img) => &img.ramdisk,
+            Image::Legacy(img) => &img.ramdisk,
             Image::Vendor(img) => &img.ramdisk,
         }
     }
@@ -288,6 +334,7 @@ impl Image {
     fn set_ramdisk(&mut self, ramdisk: Vec<u8>) -> Result<()> {
         match self {
             Image::Boot(img) => img.ramdisk = ramdisk,
+            Image::Legacy(img) => img.set_ramdisk(ramdisk),
             Image::Vendor(img) => *img = img.with_ramdisk(ramdisk)?,
         }
         Ok(())
@@ -296,6 +343,7 @@ impl Image {
     fn to_bytes(&self) -> Result<Vec<u8>> {
         match self {
             Image::Boot(img) => img.to_bytes(),
+            Image::Legacy(img) => img.to_bytes(),
             Image::Vendor(img) => img.to_bytes(),
         }
     }
@@ -312,14 +360,22 @@ struct Packed<'a> {
 }
 
 /// What Skyward adds to a stock ramdisk and changes in it.
-fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[String]) -> Result<()> {
+fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[String], properties: &std::collections::BTreeMap<String, String>) -> Result<()> {
     // A stock recovery ramdisk has no third-party tree; refuse to build on
     // top of another custom recovery.
     if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
         anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
     }
     let read = |p: &Path| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-    rd.replace(paths::RECOVERY, read(files.binary)?)?;
+    // A phone whose recovery rides in boot may keep an ordinary boot
+    // ramdisk, with no recovery program of its own to replace. The
+    // recovery is the program Skyward brings either way.
+    let binary = read(files.binary)?;
+    if rd.find(paths::RECOVERY).is_some() {
+        rd.replace(paths::RECOVERY, binary)?;
+    } else {
+        rd.add(paths::RECOVERY, 0o755, binary)?;
+    }
     // Install scripts look for the commands a stock recovery lacks among
     // its programs, and its unzip there too, a link to ziptool until it
     // points here; the recovery binary is each of them.
@@ -345,9 +401,15 @@ fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[Strin
     }
     rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
     for extra in add {
-        let (name, path) = extra.split_once('=').with_context(|| format!("{extra} is not NAME=PATH"))?;
-        ensure!(name.starts_with('/') && !name.ends_with('/'), "{name} is not a file's path in the ramdisk");
-        rd.add(name, 0o644, read(Path::new(path))?)?;
+        let (given, path) = extra.split_once('=').with_context(|| format!("{extra} is not NAME=PATH"))?;
+        ensure!(given.starts_with('/') && !given.ends_with('/'), "{given} is not a file's path in the ramdisk");
+        // The archive keeps paths without the leading slash, as the stock
+        // ramdisk does; a program in a bin folder has to be runnable.
+        let name = given.trim_start_matches('/');
+        let mode = if name.starts_with("system/bin/") || name.starts_with("sbin/") { 0o755 } else { 0o644 };
+        // A device may give a file the stock ramdisk already points at,
+        // a link into a bundle among them; what it gives takes its place.
+        rd.put(name, mode, read(Path::new(path))?)?;
     }
     // On an unlocked device adbd keeps root when ro.secure is 0 and lets any
     // computer in without authorization when ro.adb.secure is 0; init lets a
@@ -355,13 +417,25 @@ fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[Strin
     // refuses a package built before the recovery itself unless both of the
     // last two are set; the recovery checks packages against the installed
     // system instead.
-    let stock_props = &rd
-        .find(paths::PROP_DEFAULT)
-        .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
-        .data;
-    let mut props = without(stock_props, &BUILD_VERSION);
+    // A normal boot ramdisk, as a phone whose recovery rides in boot
+    // keeps, may hold no prop.default of its own. The properties Skyward
+    // asks for are added either way.
+    let mut props = match rd.find(paths::PROP_DEFAULT) {
+        Some(e) => without(&e.data, &BUILD_VERSION),
+        None => Vec::new(),
+    };
     props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
-    rd.replace(paths::PROP_DEFAULT, props)?;
+    // What the phone's own secure world and encryption ask of the
+    // properties, taken from its own device tree rather than read from a
+    // partition that may not be there to mount.
+    for (name, value) in properties {
+        props.extend_from_slice(format!("\n{name}={value}\n").as_bytes());
+    }
+    if rd.find(paths::PROP_DEFAULT).is_some() {
+        rd.replace(paths::PROP_DEFAULT, props)?;
+    } else {
+        rd.add(paths::PROP_DEFAULT, 0o644, props)?;
+    }
     Ok(())
 }
 
@@ -379,6 +453,8 @@ fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
 
 fn list(image: &Path) -> Result<()> {
     let img = Image::read(image)?;
+    let rd = img.ramdisk();
+    println!("ramdisk {} bytes, {:?}, starts with {:x?}", rd.len(), Compression::of(rd), &rd[..rd.len().min(8)]);
     match &img {
         Image::Boot(img) => println!(
             "boot image v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
@@ -386,6 +462,15 @@ fn list(image: &Path) -> Result<()> {
             img.kernel.len(),
             img.ramdisk.len(),
             img.header.osversionpatch
+        ),
+        Image::Legacy(img) => println!(
+            "boot image v{}  kernel {} bytes  ramdisk {} bytes  second {} bytes  dtbo {} bytes  dtb {} bytes",
+            img.version,
+            img.kernel.len(),
+            img.ramdisk.len(),
+            img.second.len(),
+            img.recovery_dtbo.len(),
+            img.dtb.len()
         ),
         Image::Vendor(img) => println!(
             "vendor boot image v{}  ramdisk {} bytes  dtb {} bytes  {} fragment(s)  {} bytes of bootconfig",
@@ -468,11 +553,11 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         let mut whole = vec![0u8; 8192];
         whole[8192 - 64..8192 - 60].copy_from_slice(b"AVBf");
         std::fs::write(&path, &whole).unwrap();
-        assert_eq!(partition_size(&path).unwrap(), 8192);
+        assert_eq!(partition_size(&path, None).unwrap(), 8192);
         std::fs::write(&path, &whole[..8000]).unwrap();
-        assert!(partition_size(&path).is_err(), "an image cut short of its partition's end");
+        assert!(partition_size(&path, None).is_err(), "an image cut short of its partition's end");
         std::fs::write(&path, b"AVBf").unwrap();
-        assert!(partition_size(&path).is_err(), "too short to end in a footer");
+        assert!(partition_size(&path, None).is_err(), "too short to end in a footer");
     }
 
     #[test]

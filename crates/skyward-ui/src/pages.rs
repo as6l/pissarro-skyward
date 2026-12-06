@@ -254,7 +254,7 @@ pub fn home(cx: &Ctx) -> Frame {
         _ => None,
     };
     let next = match (i.slot, &cx.state.boot_slots) {
-        (Some(now), Some(Ok(slots))) if slots.active != now => Some(fmt::next_boot(l, slots.active, now)),
+        (Some(now), Some(Ok(slots))) if cx.state.slot_page && slots.active != now => Some(fmt::next_boot(l, slots.active, now)),
         _ => None,
     };
     let mut rows = Vec::new();
@@ -318,7 +318,7 @@ pub fn home(cx: &Ctx) -> Frame {
         Action::Open(Screen::Decrypt),
     ]));
     y = tools.bottom + t.m.card_gap;
-    let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
+    let target = l.pick(REBOOT_TARGETS[cx.state.reboot_choice()].0);
     let system = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
@@ -777,11 +777,21 @@ pub fn reboot(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
     let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::reboot::TO));
-    let rows: Vec<Row> = REBOOT_TARGETS
+    // A phone without Qualcomm's emergency download mode leaves that row
+    // out; the choices still carry their own index into TARGETS.
+    let shown: Vec<(usize, &(Text, Option<Text>))> = REBOOT_TARGETS
         .iter()
         .enumerate()
+        .filter(|(k, _)| s.reboot_edl || TARGETS[*k] != Target::Edl)
+        .collect();
+    let rows: Vec<Row> = shown
+        .iter()
+        // Hand the closure a value, as `enumerate` does upstream: matching
+        // a reference with a non-reference pattern would switch the default
+        // binding mode to `ref` and the inner `&` would then be forbidden.
+        .copied()
         .map(|(k, &(title, sub))| {
-            let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot == k));
+            let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot_choice() == k));
             match sub {
                 Some(text) => r.subtitle(l.pick(text)),
                 None => r,
@@ -789,10 +799,10 @@ pub fn reboot(cx: &Ctx) -> Frame {
         })
         .collect();
     let targets = widgets::list(&mut c, t, f, y, &rows);
-    let picks: Vec<Action> = (0..TARGETS.len()).map(Action::RebootTarget).collect();
+    let picks: Vec<Action> = shown.iter().map(|(k, _)| Action::RebootTarget(*k)).collect();
     out.extend(hits(&targets.rows, &picks));
     y = targets.bottom;
-    if let Some(slot) = cx.info.slot {
+    if let Some(slot) = cx.info.slot.filter(|_| cx.state.slot_page) {
         let next = match &s.boot_slots {
             Some(Ok(slots)) if slots.active == slot => texts::reboot::current(l, slot.letter()),
             Some(Ok(slots)) => slots.active.letter().to_string(),

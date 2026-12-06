@@ -38,6 +38,12 @@ pub struct State {
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
     pub reboot: usize,
+    /// Whether the phone has Qualcomm's emergency download mode to offer
+    /// on the reboot page. A MediaTek bootloader does not.
+    pub reboot_edl: bool,
+    /// Whether the slot picker is offered. A recovery with no boot control
+    /// HAL to ask has nothing to show on it.
+    pub slot_page: bool,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
     /// The phone has a cache partition, which the wipe page then offers.
@@ -216,6 +222,8 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             reboot: 0,
+            reboot_edl: true,
+            slot_page: true,
             wipe: [false; WIPES.len()],
             cache_partition: false,
             phone_logs: 0,
@@ -291,6 +299,14 @@ impl Default for State {
 }
 
 impl State {
+    /// Which reboot target the phone offers: a saved choice the phone
+    /// does not have falls back to the first, so a setting carried over
+    /// from another build never points at a row that is not drawn.
+    pub fn reboot_choice(&self) -> usize {
+        let k = self.reboot.min(TARGETS.len() - 1);
+        if !self.reboot_edl && TARGETS[k] == Target::Edl { 0 } else { k }
+    }
+
     /// The key of the on-screen keyboard a finger holds down.
     pub fn key_held(&self) -> Option<Cap> {
         match self.held {
@@ -364,6 +380,7 @@ impl State {
     /// phone also keeps its recovery in a partition of each slot.
     pub fn offers(&self, screen: Screen) -> bool {
         match screen {
+            Screen::Slot => self.slot_page,
             Screen::Wlan => self.wlan.is_some(),
             Screen::SkywardUpdate => self.wlan.is_some() && self.recovery_partitions,
             Screen::Systems => self.dual_boot,

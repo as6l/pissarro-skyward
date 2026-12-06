@@ -39,6 +39,7 @@ const WORD: u64 = 8;
 pub struct Message {
     data: Vec<u8>,
     addresses: Vec<u64>,
+    objects: Vec<usize>,
     held: Vec<Box<[u8]>>,
     pointed: u64,
 }
@@ -62,6 +63,19 @@ impl Message {
 
     pub fn u64(&mut self, v: u64) {
         self.data.extend_from_slice(&v.to_le_bytes());
+    }
+
+    /// How many buffers the driver is told about. A null pointer's object
+    /// is written among the values but is not named in the offsets.
+    pub fn address_count(&self) -> usize {
+        self.addresses.len()
+    }
+
+    /// How many object structures the call writes among its values. A
+    /// vec with nothing in it still writes a second, null one; only the
+    /// first is named in the offsets the driver is given.
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
     }
 
     /// A run of bytes: the frame that says where they are, then an address
@@ -98,24 +112,105 @@ impl Message {
         frame.extend_from_slice(&[0; 4]);
         let frame_at = self.keep(frame);
         let parent = self.address(frame_at, FRAME_BYTES, None);
-        self.address(at, length, Some(parent));
+        // The address inside the frame is the frame's first field.
+        self.address(at, length, Some((parent, 0)));
+    }
+
+    /// A structure passed by value: its own bytes are a buffer of their
+    /// own, and each of `children` is a buffer whose pointer sits at that
+    /// byte offset inside the structure. This is how a structure carrying
+    /// a vec<uint8_t> of its own is written.
+    pub fn structure(&mut self, bytes: Vec<u8>, children: Vec<(usize, Vec<u8>)>) {
+        let (bytes, held) = self.embed(bytes, children);
+        let at = self.keep(bytes.clone());
+        let length = bytes.len();
+        let parent = self.address(at, length, None);
+        for (offset, child_at, child_len) in held {
+            self.address(child_at, child_len, Some((parent, offset)));
+        }
+    }
+
+    /// A vec<T> of structures: a frame saying how many there are, a buffer
+    /// holding them, and a buffer for each vec the structures carry.
+    /// `stride` is how many bytes one T takes.
+    pub fn vec_of(&mut self, elements: Vec<u8>, stride: usize, children: Vec<(usize, Vec<u8>)>) {
+        let (elements, held) = self.embed(elements, children);
+        let count = elements.len() / stride;
+        if count == 0 {
+            // The generated writer still puts a null child object for
+            // the vec's own null pointer; it is not named in the offsets.
+            self.framed(0, 0, 0);
+            return;
+        }
+        let at = self.keep(elements.clone());
+        let length = elements.len();
+        let mut frame = Vec::with_capacity(FRAME_BYTES);
+        frame.extend_from_slice(&at.to_le_bytes());
+        frame.extend_from_slice(&(count as u32).to_le_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        let frame_at = self.keep(frame);
+        let parent = self.address(frame_at, FRAME_BYTES, None);
+        let array = self.address(at, length, Some((parent, 0)));
+        for (offset, child_at, child_len) in held {
+            self.address(child_at, child_len, Some((array, offset)));
+        }
+    }
+
+    /// A vec with nothing in it, written where a method takes one. Its
+    /// header is named in the offsets, and the null child object behind
+    /// its null pointer is written among the values but not named.
+    pub fn empty_vec(&mut self) {
+        self.framed(0, 0, 0);
+    }
+
+    /// Put the address of each child buffer into the pointer field of the
+    /// structure that carries it, before that structure is itself held.
+    fn embed(&mut self, mut bytes: Vec<u8>, children: Vec<(usize, Vec<u8>)>) -> (Vec<u8>, Vec<(usize, u64, usize)>) {
+        let mut held = Vec::with_capacity(children.len());
+        for (offset, data) in children {
+            if data.is_empty() {
+                // The generated writer still puts an object for this
+                // vec's null pointer among the values, even though it is
+                // not named in the offsets.
+                held.push((offset, 0, 0));
+                continue;
+            }
+            let length = data.len();
+            let at = self.keep(data);
+            if offset + 8 <= bytes.len() {
+                bytes[offset..offset + 8].copy_from_slice(&at.to_le_bytes());
+            }
+            held.push((offset, at, length));
+        }
+        (bytes, held)
     }
 
     /// Write an address among the values and say where it sits, which is
-    /// how the driver finds it. The answer is which address this is, for
-    /// the one pointing inside it to name.
-    fn address(&mut self, at: u64, length: usize, inside: Option<usize>) -> usize {
+    /// how the driver finds it. `parent`, where there is one, names the
+    /// address of the buffer that holds this one's pointer and the byte
+    /// offset of that pointer inside it. The answer is which address this
+    /// is, for the ones pointing inside it to name.
+    fn address(&mut self, at: u64, length: usize, parent: Option<(usize, usize)>) -> usize {
+        // AOSP's Parcel::writeObject writes this structure where the
+        // values stand, padded only to four, and names it in the offsets
+        // only when its buffer pointer is not null. An empty hidl_vec
+        // still writes a null child object here, but leaves it out of
+        // the offsets the driver is given.
         let which = self.addresses.len();
-        self.addresses.push(self.data.len() as u64);
+        let named = at != 0 || length != 0;
+        let position = self.data.len();
+        self.objects.push(position);
+        if named {
+            self.addresses.push(position as u64);
+        }
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
-        self.data.extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
+        self.data.extend_from_slice(&parent.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data.extend_from_slice(&(inside.unwrap_or(0) as u64).to_le_bytes());
-        // The address inside the frame is the frame's first field.
-        self.data.extend_from_slice(&0u64.to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(index, _)| index) as u64).to_le_bytes());
+        self.data.extend_from_slice(&(parent.map_or(0, |(_, offset)| offset) as u64).to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
-        which
+        if named { which } else { usize::MAX }
     }
 }
 
@@ -161,9 +256,64 @@ impl<'a> Answer<'a> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
 
+    pub fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+    }
+
+    /// The bytes a vec or a string in the reply carries. Its frame is one
+    /// address and its contents another; an empty one still writes a null
+    /// child object, which is stepped over here. Neither is read as a
+    /// value here, only the second address's buffer is wanted.
+    pub fn vec(&mut self) -> Result<&'a [u8]> {
+        let frame = self.take(ADDRESS_BYTES)?;
+        let kind = u32::from_le_bytes(frame[0..4].try_into().expect("four bytes"));
+        if kind != ADDRESS {
+            bail!("the reply holds {kind:#x} where a vec's frame was expected");
+        }
+        let data = self.data;
+        let mut contents: &'a [u8] = &[];
+        if self.at + ADDRESS_BYTES <= data.len() {
+            let raw = &data[self.at..self.at + ADDRESS_BYTES];
+            let kind = u32::from_le_bytes(raw[0..4].try_into().expect("four bytes"));
+            let flags = u32::from_le_bytes(raw[4..8].try_into().expect("four bytes"));
+            if kind == ADDRESS && flags == INSIDE_ANOTHER {
+                self.at += ADDRESS_BYTES;
+                let at = u64::from_le_bytes(raw[8..16].try_into().expect("eight bytes"));
+                let length = u64::from_le_bytes(raw[16..24].try_into().expect("eight bytes")) as usize;
+                if at != 0 && length != 0 {
+                    contents = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
+                }
+                // The elements of a vec may carry buffers of their own
+                // (a KeyParameter's blob, say). They sit in the values
+                // right after the array's object, and have a parent too;
+                // step over them so the next argument is read where it
+                // lies. A scalar or a top-level object ends the run.
+                while self.at + ADDRESS_BYTES <= data.len() {
+                    let next = &data[self.at..self.at + ADDRESS_BYTES];
+                    let kind = u32::from_le_bytes(next[0..4].try_into().expect("four bytes"));
+                    let flags = u32::from_le_bytes(next[4..8].try_into().expect("four bytes"));
+                    if kind != ADDRESS || flags != INSIDE_ANOTHER {
+                        break;
+                    }
+                    self.at += ADDRESS_BYTES;
+                }
+            }
+        }
+        Ok(contents)
+    }
+
     /// A truth value: a byte, padded to four as everything is.
     pub fn bool(&mut self) -> Result<bool> {
         Ok(self.take(4)?[0] != 0)
+    }
+
+    /// Whether the next thing among the values is an address. A method
+    /// that answers with several things writes one structure holding all
+    /// of them as an address; one that answers with a single number writes
+    /// that number where it falls. The two are told apart here.
+    pub fn peek_address(&self) -> bool {
+        self.at + ADDRESS_BYTES <= self.data.len()
+            && u32::from_le_bytes(self.data[self.at..self.at + 4].try_into().expect("four bytes")) == ADDRESS
     }
 
     /// The bytes an address in the reply points at. The driver has already
@@ -230,7 +380,8 @@ pub fn find<'a>(binder: &'a crate::driver::Binder, interface: &str, instance: &s
     let mut call = Message::call(DIRECTORY);
     call.text(interface);
     call.text(instance);
-    let reply = directory.transact(GET, &call).with_context(|| format!("look up {interface}/{instance}"))?;
+    let reply = directory.transact(GET, &call)
+        .with_context(|| format!("look up {interface}/{instance}"))?;
     let mut read = Answer::new(reply.bytes());
     read.status().with_context(|| format!("look up {interface}/{instance}"))?;
     match read.object().with_context(|| format!("read what the directory answered for {interface}"))? {
@@ -273,9 +424,21 @@ mod tests {
                 let points = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 let length = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
-                let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
+                // An empty vec or an empty string's child buffer has a
+                // null pointer and no bytes. A slice cannot be made from
+                // a null pointer even when its length is zero, so what it
+                // holds is read as nothing rather than as a slice.
+                let bytes = match (points, length) {
+                    (0, _) | (_, 0) => Vec::new(),
+                    _ => unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec(),
+                };
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
-                assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
+                // An address that sits inside another now says where in
+                // its parent its pointer is; it is zero only for one that
+                // sits inside nothing. The recovery needs that offset to
+                // describe a structure's own vecs.
+                let within = u64::from_le_bytes(raw[32..40].try_into().unwrap());
+                assert!((flags == 0 && within == 0) || flags == INSIDE_ANOTHER, "an address inside another says where in it");
                 (flags, inside, bytes)
             })
             .collect()
@@ -332,6 +495,65 @@ mod tests {
         let in_frame = u64::from_le_bytes(parts[0].2[0..8].try_into().unwrap());
         let raw = &m.data[m.addresses[1] as usize..];
         assert_eq!(in_frame, u64::from_le_bytes(raw[8..16].try_into().unwrap()));
+    }
+
+    #[test]
+    fn an_empty_vec_writes_a_header_and_a_null_child() {
+        let mut m = Message::call("a.b@1.0::IC");
+        m.empty_vec();
+        let parts = written(&m);
+        assert_eq!(m.address_count(), 1, "only the header is named in the offsets");
+        assert_eq!(m.object_count(), 2, "the null child object is still among the values");
+        assert_eq!(parts.len(), 1, "written() follows the offsets, not the null child");
+        assert_eq!(parts[0].2.len(), FRAME_BYTES);
+        assert_eq!(&parts[0].2[..12], &[0; 12], "a null pointer and a count of nothing");
+        assert_eq!(parts[0].0, 0, "it sits inside nothing");
+        let child = m.addresses[0] as usize + ADDRESS_BYTES;
+        assert_eq!(u32::from_le_bytes(m.data[child..child + 4].try_into().unwrap()), ADDRESS);
+        assert_eq!(u32::from_le_bytes(m.data[child + 4..child + 8].try_into().unwrap()), INSIDE_ANOTHER);
+        assert_eq!(u64::from_le_bytes(m.data[child + 8..child + 16].try_into().unwrap()), 0, "a null buffer");
+        assert_eq!(u64::from_le_bytes(m.data[child + 16..child + 24].try_into().unwrap()), 0, "no bytes");
+    }
+
+    #[test]
+    fn an_empty_blob_in_a_parameter_writes_a_null_child() {
+        let mut m = Message::call("a.b@1.0::IC");
+        m.vec_of(vec![0u8; 32], 32, vec![(16, Vec::new())]);
+        assert_eq!(m.address_count(), 2, "the frame and the array");
+        assert_eq!(m.object_count(), 3, "plus the parameter's empty blob");
+        let child = m.addresses[1] as usize + ADDRESS_BYTES;
+        assert_eq!(u32::from_le_bytes(m.data[child + 4..child + 8].try_into().unwrap()), INSIDE_ANOTHER);
+        assert_eq!(u64::from_le_bytes(m.data[child + 8..child + 16].try_into().unwrap()), 0, "a null buffer");
+        assert_eq!(u64::from_le_bytes(m.data[child + 24..child + 32].try_into().unwrap()), 1, "inside the array");
+        assert_eq!(u64::from_le_bytes(m.data[child + 32..child + 40].try_into().unwrap()), 16, "at the blob's pointer");
+    }
+
+    #[test]
+    fn empty_vecs_inside_a_structure_write_null_children() {
+        let mut m = Message::call("a.b@1.0::IC");
+        m.structure(vec![0u8; 56], vec![(16, Vec::new()), (40, Vec::new())]);
+        assert_eq!(m.address_count(), 1, "only the structure is named");
+        assert_eq!(m.object_count(), 3, "the structure and its two empty vecs");
+        let first = m.addresses[0] as usize + ADDRESS_BYTES;
+        let second = first + ADDRESS_BYTES;
+        assert_eq!(u64::from_le_bytes(m.data[first + 32..first + 40].try_into().unwrap()), 16);
+        assert_eq!(u64::from_le_bytes(m.data[second + 32..second + 40].try_into().unwrap()), 40);
+    }
+
+    #[test]
+    fn a_vec_of_structures_puts_each_child_inside_the_array() {
+        let mut m = Message::call("a.b@1.0::IC");
+        // One 32-byte element whose blob sits at offset 16.
+        let element = vec![0u8; 32];
+        m.vec_of(element, 32, vec![(16, vec![7, 8, 9])]);
+        let parts = written(&m);
+        assert_eq!(parts.len(), 3, "the frame, the array, and the blob");
+        assert_eq!(parts[1].0, INSIDE_ANOTHER, "the array sits inside the frame");
+        assert_eq!(parts[2].0, INSIDE_ANOTHER, "the blob sits inside the array");
+        assert_eq!(parts[2].1, 1, "inside the array, the second address");
+        assert_eq!(parts[2].2, vec![7, 8, 9]);
+        let blob_at = m.addresses[2] as usize;
+        assert_eq!(u64::from_le_bytes(m.data[blob_at + 32..blob_at + 40].try_into().unwrap()), 16, "at the blob's pointer inside the element");
     }
 
     #[test]

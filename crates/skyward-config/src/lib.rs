@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// Recovery ramdisk files Skyward reads, adds or changes, as archive paths
@@ -90,6 +90,12 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
+    /// Properties of the phone's own that the recovery sets before its
+    /// programs start, where the installed system's own are out of reach.
+    /// A recovery that has to decrypt with the secure world needs some of
+    /// them even when its system partition cannot be mounted at all.
+    #[serde(default)]
+    pub properties: BTreeMap<String, String>,
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
@@ -100,11 +106,23 @@ pub struct Stock {
     /// The build's version, such as OS4.0.4.0.XPACNXM.
     pub version: String,
     /// Where the package is downloaded from, over HTTPS.
+    #[serde(default)]
     pub package: String,
     /// The SHA-256 of the image the recovery is made on, in lowercase hex:
     /// a recovery partition's own, or the vendor boot image's where the
     /// recovery lives there.
     pub recovery: String,
+    /// A local copy of that image, dumped from the running slot or taken
+    /// out of the package by hand. Used as the base instead of downloading
+    /// `package`, so a phone running a system other than the stock one can
+    /// build on the kernel it actually boots.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// The size of the partition the image is flashed to, in bytes. An
+    /// image taken out of an update package sometimes has no AVB footer of
+    /// its own; the packer then pads to this size and writes one.
+    #[serde(default)]
+    pub partition_size: Option<usize>,
 }
 
 /// What brings the phone's WLAN up inside a recovery, which loads none of
@@ -157,6 +175,12 @@ pub struct Wlan {
     /// the libraries of the vendor interface the phone was built against.
     #[serde(default)]
     pub libraries: Vec<String>,
+    /// A global control interface some AIDL supplicants need before they
+    /// will start at all. A path inside the recovery's own folder is bound
+    /// by the supplicant itself, so no socket has to be made by init; the
+    /// per-interface socket the recovery reads is still the one in HOME.
+    #[serde(default)]
+    pub global_control: Option<String>,
     /// The service it registers with the service directory as it starts,
     /// which the directory takes only from a program the running system
     /// describes.
@@ -355,6 +379,21 @@ pub struct Device {
     /// recovery's library folder before the programs start.
     #[serde(default)]
     pub recovery_libraries: Vec<String>,
+    /// The service directory this recovery starts was built with libbinder's
+    /// recovery mark ("RECO") rather than the system one ("SYST"). Calls
+    /// that disagree are turned away before the directory looks at them.
+    #[serde(default)]
+    pub recovery_binder_header: bool,
+    /// Whether the reboot page offers Qualcomm's emergency download mode.
+    /// A MediaTek bootloader has no such target and `reboot,edl` does
+    /// nothing there, so its devices leave that row out.
+    #[serde(default = "default_true")]
+    pub reboot_edl: bool,
+    /// Whether the reboot page offers the slot picker. Where no boot
+    /// control HAL runs in recovery, the page would only say so; such a
+    /// device leaves the row and the search entry out.
+    #[serde(default = "default_true")]
+    pub slot_page: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -687,18 +726,24 @@ impl DeviceConfig {
         }
         check_given("[[owners]]", &cfg.owners)?;
         if let Some(stock) = &cfg.stock {
-            let name = stock.package.rsplit('/').next().unwrap_or_default();
-            ensure!(
-                stock.package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version) && !stock.version.is_empty(),
-                "[stock] package: {} is not an HTTPS address of the full package of {}",
-                stock.package,
-                stock.version
-            );
+            ensure!(!stock.version.is_empty(), "[stock] version: the build's name is empty");
+            if stock.image.is_none() {
+                let name = stock.package.rsplit('/').next().unwrap_or_default();
+                ensure!(
+                    stock.package.starts_with("https://") && name.ends_with(".zip") && name.contains(&stock.version),
+                    "[stock] package: {} is not an HTTPS address of the full package of {}",
+                    stock.package,
+                    stock.version
+                );
+            }
             ensure!(
                 stock.recovery.len() == 64 && stock.recovery.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
                 "[stock] recovery: {} is not a SHA-256 in lowercase hex",
                 stock.recovery
             );
+            if let Some(size) = stock.partition_size {
+                ensure!(size >= 4096, "[stock] partition_size: {} is not a partition's size", size);
+            }
         }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);

@@ -465,6 +465,12 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
     Ok(found.into_iter().map(|(_, m)| m).collect())
 }
 
+/// Whether an unmount was refused because a program still holds the
+/// filesystem, rather than because the mount was not there at all.
+fn held_busy(why: &anyhow::Error) -> bool {
+    why.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error() == Some(libc::EBUSY)))
+}
+
 /// Take the slot's mounted partitions away before an update writes over
 /// them: unmount them and remove their device-mapper devices. A partition
 /// whose mount point is in `busy` still has files in use; it only leaves
@@ -474,9 +480,19 @@ pub fn release_partitions(slot: Slot, busy: &[PathBuf]) -> Result<()> {
     for m in mounted_partitions(slot)?.into_iter().rev() {
         if busy.contains(&m.mount_point) {
             mount::umount_detach_over(&m.mount_point)?;
-        } else {
-            mount::umount_over(&m.mount_point)?;
-            snapshots::unmap_snapshot(&m.partition)?;
+            continue;
+        }
+        match mount::umount_over(&m.mount_point) {
+            Ok(()) => snapshots::unmap_snapshot(&m.partition)?,
+            // `busy` names the holders pin saw among the services it keeps.
+            // A holder it did not see -- this recovery's own open files, a
+            // directory a program keeps as its working directory, a mount
+            // made below -- answers EBUSY to an ordinary unmount. Such a
+            // mount has only to leave the tree: whoever holds it keeps the
+            // files, and the device stays mapped until let go, exactly as
+            // the ones in `busy` do. Other failures still end the release.
+            Err(why) if held_busy(&why) => mount::umount_detach_over(&m.mount_point)?,
+            Err(why) => return Err(why),
         }
     }
     Ok(())

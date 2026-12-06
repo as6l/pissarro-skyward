@@ -53,17 +53,33 @@ impl Kept {
 
     /// The slots whose recovery partition gets this recovery back, by what
     /// the partitions hold once the install is done; `next` is the slot
-    /// that starts next.
+    /// that starts next. A phone whose recovery rides in boot has two boot
+    /// images, and both keep this recovery's ramdisk: which of them starts
+    /// next chooses neither, so the ones not already this build go back.
     pub fn wanted(&self, next: Slot) -> Result<Vec<Slot>> {
         let (a, _) = read(&image::device(&self.dir, &self.partition, Slot::A))?;
         let (b, _) = read(&image::device(&self.dir, &self.partition, Slot::B))?;
-        Ok(restore(self.before, [a, b], self.own, next))
+        let after = [a, b];
+        if self.partition == "boot" {
+            return Ok([Slot::A, Slot::B]
+                .into_iter()
+                .filter(|&slot| after[slot.number() as usize].digest != self.own)
+                .collect());
+        }
+        Ok(restore(self.before, after, self.own, next))
     }
 
     /// Write this recovery into the recovery partitions of `slots` and read
-    /// each back; `progress` hears the bytes so far, of all.
+    /// each back; `progress` hears the bytes so far, of all. A phone whose
+    /// recovery rides in boot keeps its kernel there too: an install has
+    /// just put a newer one in the slot that starts next, so only this
+    /// recovery's ramdisk goes into that image, not the whole older one.
     pub fn write(&self, slots: &[Slot], progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
         let devices: Vec<PathBuf> = slots.iter().map(|&slot| image::device(&self.dir, &self.partition, slot)).collect();
+        #[cfg(target_os = "android")]
+        if self.partition == "boot" {
+            return crate::reflash::write_back(&self.image, &devices, progress);
+        }
         image::flash(&mut Cursor::new(&self.image), self.image.len() as u64, &devices, progress)
     }
 }
@@ -156,6 +172,28 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("recovery_a")).unwrap(), whole);
         assert!(kept.wanted(Slot::A).unwrap().is_empty());
         assert_eq!(kept.wanted(Slot::B).unwrap(), [Slot::B], "an install that has slot B start next");
+    }
+
+    #[test]
+    fn both_boot_slots_keep_this_recovery_without_asking_which_starts_next() {
+        let (skyward, stock) = (recovery(true), recovery(false));
+        let size = skyward.len().max(stock.len()) + 4096;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, image) in [("boot_a", &skyward), ("boot_b", &stock)] {
+            let mut bytes = image.to_vec();
+            bytes.resize(size, 0);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let kept = Kept::hold(dir.path(), Slot::A, "boot").unwrap().expect("boot_a holds Skyward");
+        // The slot that starts next makes no difference to the answer.
+        assert_eq!(kept.wanted(Slot::A).unwrap(), [Slot::B]);
+        assert_eq!(kept.wanted(Slot::B).unwrap(), [Slot::B]);
+        // A script that changed the running slot's boot image too.
+        let mut written = stock.clone();
+        written.resize(size, 0);
+        std::fs::write(dir.path().join("boot_a"), &written).unwrap();
+        assert_eq!(kept.wanted(Slot::A).unwrap(), [Slot::A, Slot::B]);
+        assert_eq!(kept.wanted(Slot::B).unwrap(), [Slot::A, Slot::B]);
     }
 
     #[test]
