@@ -17,6 +17,10 @@ height = 2400
 density = 440
 diagonal = 6.67
 fastest_refresh = true
+status_bar_x_dp = 22.5
+status_bar_cy_dp = 19.9
+status_bar_right_dp = 25.5
+status_bar_bolt_right_dp = 21.5
 
 [modules]
 sources = []

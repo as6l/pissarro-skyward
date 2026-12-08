@@ -436,6 +436,20 @@ pub struct Display {
     /// Whether the panel is switched to its fastest refresh once it is up.
     #[serde(default = "default_true")]
     pub fastest_refresh: bool,
+    /// The status bar's own position, in dp from the screen's edges. Each
+    /// is the final value of the `Metrics` field of the same name: the
+    /// clock's inset from the left, the row's centre from the top, the
+    /// battery's inset from the right, and the charging bolt's box inset
+    /// from the right. A device that names none keeps the reference panel's
+    /// row; naming one changes only that one.
+    #[serde(default)]
+    pub status_bar_x_dp: Option<f32>,
+    #[serde(default)]
+    pub status_bar_cy_dp: Option<f32>,
+    #[serde(default)]
+    pub status_bar_right_dp: Option<f32>,
+    #[serde(default)]
+    pub status_bar_bolt_right_dp: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1088,6 +1102,26 @@ mod tests {
         assert!(with("by-name/persist").is_err());
         assert!(with("").is_err());
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().partitions.mounted.is_empty(), "a phone may need none");
+    }
+
+    #[test]
+    fn a_device_that_names_no_status_position_keeps_the_reference_row() {
+        let cfg = DeviceConfig::parse("[device]\ncodename = \"x\"\n[display]\nwidth = 1080\n").unwrap();
+        assert_eq!(cfg.display.status_bar_x_dp, None);
+        assert_eq!(cfg.display.status_bar_cy_dp, None);
+        assert_eq!(cfg.display.status_bar_right_dp, None);
+        assert_eq!(cfg.display.status_bar_bolt_right_dp, None);
+    }
+
+    #[test]
+    fn a_device_may_name_where_its_status_bar_sits() {
+        let cfg = DeviceConfig::parse(
+            "[device]\ncodename = \"x\"\n[display]\nstatus_bar_x_dp = 22.5\nstatus_bar_cy_dp = 19.9\nstatus_bar_right_dp = 25.5\nstatus_bar_bolt_right_dp = 21.5\n",
+        ).unwrap();
+        assert_eq!(cfg.display.status_bar_x_dp, Some(22.5));
+        assert_eq!(cfg.display.status_bar_cy_dp, Some(19.9));
+        assert_eq!(cfg.display.status_bar_right_dp, Some(25.5));
+        assert_eq!(cfg.display.status_bar_bolt_right_dp, Some(21.5));
     }
 
     #[test]

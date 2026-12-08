@@ -1170,6 +1170,12 @@ fn main() -> Result<()> {
     for (name, screen, dark, act) in moments {
         let mut app = opened(screen, w, h, ppd);
         app.set_screen_corners(cfg.display.corner_radius as f32);
+        app.set_status_bar(skyward_ui::theme::StatusBarPlacement {
+            x_dp: cfg.display.status_bar_x_dp,
+            cy_dp: cfg.display.status_bar_cy_dp,
+            right_dp: cfg.display.status_bar_right_dp,
+            bolt_right_dp: cfg.display.status_bar_bolt_right_dp,
+        });
         app.state.dark = dark;
         app.frame(&fonts, &info);
         app.tick(0);

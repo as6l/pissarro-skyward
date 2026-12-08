@@ -167,6 +167,18 @@ impl Metrics {
     }
 }
 
+/// Where a device puts its status bar, in dp from the screen's edges.
+/// Each `Some` is the final value of the `Metrics` field of the same
+/// name; `None` leaves that field at the reference panel's value. A
+/// device that names none of them keeps the whole row unchanged.
+#[derive(Clone, Copy, Default)]
+pub struct StatusBarPlacement {
+    pub x_dp: Option<f32>,
+    pub cy_dp: Option<f32>,
+    pub right_dp: Option<f32>,
+    pub bolt_right_dp: Option<f32>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub pal: Palette,
@@ -191,6 +203,18 @@ impl Theme {
         t.pal.card = over(self.pal.row_press, self.pal.card);
         t.hero.card = over(self.pal.row_press, self.hero.card);
         t
+    }
+
+    /// Put the status bar where the device's configuration says, in dp.
+    /// Each unset position keeps the reference panel's value, so a device
+    /// that leaves them out is drawn exactly as before.
+    pub fn with_status_bar(mut self, p: StatusBarPlacement) -> Self {
+        let scale = self.m.px_per_dp;
+        if let Some(v) = p.x_dp { self.m.status_x = v * scale; }
+        if let Some(v) = p.cy_dp { self.m.status_cy = v * scale; }
+        if let Some(v) = p.right_dp { self.m.status_right = v * scale; }
+        if let Some(v) = p.bolt_right_dp { self.m.status_bolt_right = v * scale; }
+        self
     }
 }
 
@@ -414,5 +438,43 @@ mod tests {
         // Sidebar itself is 384 dp <= 600 dp, so it uses normal 12 dp phone card margins.
         let side = Theme::light(864, 1980, 2.25).m;
         assert!((side.margin - side.dp(12.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_device_that_names_nothing_keeps_the_whole_reference_status_row() {
+        let plain = Theme::light(1440, 3200, 3.5).m;
+        let m = Theme::light(1440, 3200, 3.5).with_status_bar(StatusBarPlacement::default()).m;
+        assert_eq!(m.status_x, plain.status_x);
+        assert_eq!(m.status_cy, plain.status_cy);
+        assert_eq!(m.status_right, plain.status_right);
+        assert_eq!(m.status_bolt_right, plain.status_bolt_right);
+        assert_eq!(m.status_px, plain.status_px, "the type size never moves");
+    }
+
+    #[test]
+    fn each_named_position_is_the_final_value_and_the_others_stay_put() {
+        let plain = Theme::light(1440, 3200, 3.5).m;
+        let m = Theme::light(1440, 3200, 3.5)
+            .with_status_bar(StatusBarPlacement { cy_dp: Some(19.9), ..Default::default() })
+            .m;
+        assert!((m.status_cy - 19.9 * 3.5).abs() < 1e-4, "19.9 dp is the centre, not a delta");
+        assert_eq!(m.status_x, plain.status_x, "the clock was not named");
+        assert_eq!(m.status_right, plain.status_right);
+        assert_eq!(m.status_bolt_right, plain.status_bolt_right);
+    }
+
+    #[test]
+    fn a_devices_four_positions_replace_the_reference_row() {
+        let m = Theme::light(1440, 3200, 3.5)
+            .with_status_bar(StatusBarPlacement {
+                x_dp: Some(22.5), cy_dp: Some(19.9), right_dp: Some(25.5), bolt_right_dp: Some(21.5),
+            })
+            .m;
+        let dp = |v: f32| v * 3.5;
+        assert!((m.status_x - dp(22.5)).abs() < 1e-4);
+        assert!((m.status_cy - dp(19.9)).abs() < 1e-4);
+        assert!((m.status_right - dp(25.5)).abs() < 1e-4);
+        assert!((m.status_bolt_right - dp(21.5)).abs() < 1e-4);
+        assert!((m.status_px - dp(14.1)).abs() < 1e-4, "the type size is not a position");
     }
 }

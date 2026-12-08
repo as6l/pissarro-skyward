@@ -21,7 +21,7 @@ use crate::search;
 use crate::settings::Settings;
 use crate::term::{self, Term, TermKey};
 use crate::texts;
-use crate::theme::Theme;
+use crate::theme::{StatusBarPlacement, Theme};
 use crate::widgets::{self, Bar, Bolt, Cap, Layer, WlanMark};
 use skyward_info::DeviceInfo;
 use skyward_install::{Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal, Stage, Target as FlashTarget};
@@ -1206,6 +1206,9 @@ pub struct App {
     split: Option<split::Split>,
     /// How round the screen's corners are, in pixels.
     corners: f32,
+    /// The status bar's position as the device names it. All unset keeps
+    /// the reference panel's row.
+    status_bar: StatusBarPlacement,
     dirty: bool,
     w: u32,
     h: u32,
@@ -1280,6 +1283,7 @@ impl App {
             backdrop: None,
             split,
             corners: 0.0,
+            status_bar: StatusBarPlacement::default(),
             dirty: true,
             w,
             h,
@@ -1362,13 +1366,20 @@ impl App {
         self.corners = radius;
     }
 
+    /// Where this device draws its status bar, in dp from the screen's
+    /// edges. Each unset position keeps the reference panel's value.
+    pub fn set_status_bar(&mut self, placement: StatusBarPlacement) {
+        self.status_bar = placement;
+    }
+
     pub fn theme(&self) -> Theme {
         let w = self.pane_w();
-        if self.state.dark {
+        let t = if self.state.dark {
             Theme::dark(w, self.h, self.px_per_dp)
         } else {
             Theme::light(w, self.h, self.px_per_dp)
-        }
+        };
+        t.with_status_bar(self.status_bar)
     }
 
     pub fn screen(&self) -> Screen {
