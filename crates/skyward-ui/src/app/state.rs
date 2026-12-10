@@ -44,6 +44,11 @@ pub struct State {
     /// Whether the slot picker is offered. A recovery with no boot control
     /// HAL to ask has nothing to show on it.
     pub slot_page: bool,
+    /// Whether the reflash and online-update wording names a recovery
+    /// partition rather than the boot partition this device keeps Skyward in.
+    pub reflash_recovery_partition: bool,
+    /// Whether the removable-drive place is named with the SD card too.
+    pub sd_card_in_usb_place: bool,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
     /// The phone has a cache partition, which the wipe page then offers.
@@ -224,6 +229,8 @@ impl Default for State {
             reboot: 0,
             reboot_edl: true,
             slot_page: true,
+            reflash_recovery_partition: true,
+            sd_card_in_usb_place: false,
             wipe: [false; WIPES.len()],
             cache_partition: false,
             phone_logs: 0,

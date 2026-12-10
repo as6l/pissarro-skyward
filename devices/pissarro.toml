@@ -5,6 +5,8 @@ model = "Redmi Note 11 Pro"
 ab = true
 recovery_binder_header = true
 reboot_edl = false
+reflash_recovery_partition = false
+sd_card_in_usb_place = true
 soc = { hans = "天玑 920", hant = "天璣 920", en = "Dimensity 920" }
 # LineageOS has no MIUI props
 os_version_prop = "ro.build.display.id"
@@ -109,9 +111,9 @@ mode = 0o660
 paths = ["/dev/teei_fp"]
 
 [stock]
-version = "23.2-20261116"
-package = "https://github.com/pissarro-development/LineageOS-Releases/releases/download/v23.2_rev.2/lineage-23.2-20261116-UNOFFICIAL-pissarro.zip"
-recovery = "30cb871c84ca7fbc340decb939796fe13e553b2cd26137b94280f061af2203a8"
+version = "23.2-20261207"
+package = "https://github.com/pissarro-development/LineageOS-Releases/releases/download/v23.2_rev.3/lineage-23.2-20261207-UNOFFICIAL-pissarro.zip"
+recovery = "c7be692e20df943376a40f6bbe59c1d1f4ff0f6af8e75ebb4fa234b61dd1e9cc"
 partition_size = 134217728
 
 [skyward]

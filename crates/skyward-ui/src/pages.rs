@@ -864,15 +864,21 @@ pub fn install(cx: &Ctx) -> Frame {
     };
     // The drive's page waits for one to be plugged in, and says why one
     // that is cannot be read.
-    let usb = match &cx.state.usb_drive {
-        Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_USB_DRIVE,
-        Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
-        None => texts::usb_drive::WANTED,
+    let (shown, unreadable, wanted) = if cx.state.sd_card_in_usb_place {
+        (texts::install::CHOOSE_ON_SD_AND_USB_DRIVE, texts::usb_drive::UNREADABLE_SD, texts::usb_drive::WANTED_SD)
+    } else {
+        (texts::install::CHOOSE_ON_USB_DRIVE, texts::usb_drive::UNREADABLE, texts::usb_drive::WANTED)
     };
-    rows.push(Row::new(install_title(l, Source::File(Place::Storage))).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)));
-    rows.push(Row::new(install_title(l, Source::File(Place::UsbDrive))).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)));
+    let usb = match &cx.state.usb_drive {
+        Some(UsbDrive::Shown) => shown,
+        Some(UsbDrive::Unreadable(_)) => unreadable,
+        None => wanted,
+    };
+    let sd = cx.state.sd_card_in_usb_place;
+    rows.push(Row::new(install_title(l, Source::File(Place::Storage), sd)).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)));
+    rows.push(Row::new(install_title(l, Source::File(Place::UsbDrive), sd)).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)));
     let sideload = l.pick(texts::install::SIDELOAD);
-    rows.push(Row::new(install_title(l, Source::Computer)).icon(GREEN, Icon::Usb).subtitle(sideload));
+    rows.push(Row::new(install_title(l, Source::Computer, sd)).icon(GREEN, Icon::Usb).subtitle(sideload));
     let methods = widgets::list(&mut c, t, f, y, &rows);
     let from_usb = Action::Open(Screen::Choose(Place::UsbDrive));
     let mut out = hits(&methods.rows[methods.rows.len() - 3..], &[from_storage, from_usb, Action::Sideload]);
@@ -891,19 +897,24 @@ pub fn install(cx: &Ctx) -> Frame {
         let row = Row::new(l.pick(texts::install::FLASH_SKYWARD_AGAIN)).trail(Trail::Switch(cx.state.keep_recovery));
         let options = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
         out.extend(hits(&options.rows, &[Action::Toggle(Switch::KeepRecovery)]));
-        y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::install::FLASH_SKYWARD_AGAIN_NOTE));
+        let note = if cx.state.reflash_recovery_partition {
+            texts::install::FLASH_SKYWARD_AGAIN_NOTE
+        } else {
+            texts::install::FLASH_SKYWARD_AGAIN_NOTE_BOOT
+        };
+        y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(note));
     }
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::INSTALL), top)
 }
 
 /// How installing from `source` is named: on the install page, and as the
 /// title of the page that installs.
-fn install_title(l: Lang, source: Source) -> &'static str {
+fn install_title(l: Lang, source: Source, sd_card: bool) -> &'static str {
     use texts::install::title;
     l.pick(match source {
         Source::Computer => title::FROM_COMPUTER,
         Source::File(Place::Storage) => title::FROM_STORAGE,
-        Source::File(Place::UsbDrive) => title::FROM_USB_DRIVE,
+        Source::File(Place::UsbDrive) => if sd_card { title::FROM_SD_AND_USB_DRIVE } else { title::FROM_USB_DRIVE },
         Source::Opened { .. } => title::FROM_FILES,
         Source::Asked { security: false } => title::SYSTEM_UPDATE,
         Source::Asked { security: true } => title::SECURITY_UPDATE,
@@ -912,10 +923,10 @@ fn install_title(l: Lang, source: Source) -> &'static str {
 }
 
 /// What a place is called at the top of its folders.
-fn place_name(l: Lang, place: Place) -> &'static str {
+fn place_name(l: Lang, place: Place, sd_card: bool) -> &'static str {
     l.pick(match place {
         Place::Storage => texts::place::STORAGE,
-        Place::UsbDrive => texts::place::USB_DRIVE,
+        Place::UsbDrive => if sd_card { texts::place::SD_AND_USB_DRIVE } else { texts::place::USB_DRIVE },
     })
 }
 
@@ -995,18 +1006,28 @@ fn script_stage<'a>(l: Lang, stage: Option<&Stage>, said: &'a [String]) -> (&'a 
 /// over, where it did.
 fn reflashed(c: &mut Canvas, cx: &Ctx, y: f32) -> f32 {
     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let boot = !cx.state.reflash_recovery_partition;
     match &cx.state.reflash {
         None => y,
         Some(Reflash::Written(written)) => {
             let said = match written.as_slice() {
-                [slot] => texts::installing::reflashed_one(l, slot.letter()),
-                [a, b] => texts::installing::reflashed_two(l, a.letter(), b.letter()),
+                [slot] => if boot {
+                    texts::installing::reflashed_one_boot(l, slot.letter())
+                } else {
+                    texts::installing::reflashed_one(l, slot.letter())
+                },
+                [a, b] => if boot {
+                    texts::installing::reflashed_two_boot(l, a.letter(), b.letter())
+                } else {
+                    texts::installing::reflashed_two(l, a.letter(), b.letter())
+                },
                 other => unreachable!("a phone has two slots, and Skyward went back into {other:?}"),
             };
             widgets::footnote(c, t, f, y, &said)
         }
         Some(Reflash::Failed(why)) => {
-            let y = widgets::footnote(c, t, f, y, l.pick(texts::installing::REFLASH_FAILED));
+            let failed = if boot { texts::installing::REFLASH_FAILED_BOOT } else { texts::installing::REFLASH_FAILED };
+            let y = widgets::footnote(c, t, f, y, l.pick(failed));
             widgets::footnote(c, t, f, y, why)
         }
     }
@@ -1288,7 +1309,7 @@ pub fn installing(cx: &Ctx) -> Frame {
         (Source::Asked { .. }, Some(reason)) => widgets::info_card(&mut c, t, f, bottom + t.m.dp(12.0), &[(l.pick(texts::installing::REASON), reason.clone())]),
         _ => bottom,
     };
-    Frame { rows, ..Frame::new(t, fit(c, t, bottom), out, install_title(l, s.source), top) }
+    Frame { rows, ..Frame::new(t, fit(c, t, bottom), out, install_title(l, s.source, s.sd_card_in_usb_place), top) }
 }
 
 /// The package the system asked for, by the path it gave, at `y`.
@@ -1592,8 +1613,8 @@ pub fn backup(cx: &Ctx) -> Frame {
         None => texts::usb_drive::WANTED,
     });
     let places = widgets::list(&mut c, t, f, y, &[
-        Row::new(place_name(l, Place::Storage)).subtitle(&storage).trail(Trail::Check(s.backup_to == Place::Storage)),
-        Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(s.backup_to == Place::UsbDrive)),
+        Row::new(place_name(l, Place::Storage, s.sd_card_in_usb_place)).subtitle(&storage).trail(Trail::Check(s.backup_to == Place::Storage)),
+        Row::new(place_name(l, Place::UsbDrive, s.sd_card_in_usb_place)).subtitle(usb).trail(Trail::Check(s.backup_to == Place::UsbDrive)),
     ]);
     out.extend(hits(&places.rows, &[Action::BackupTo(Place::Storage), Action::BackupTo(Place::UsbDrive)]));
     let y = widgets::section(&mut c, t, f, places.bottom, l.pick(texts::common::OPTIONS));
@@ -1624,8 +1645,8 @@ pub fn restore(cx: &Ctx) -> Frame {
             .backups
             .iter()
             .map(|b| match &b.held {
-                Ok(h) => (fmt::datetime(l, h.made, s.zone()), format!("{} · {} · {}", fmt::parts(l, &h.parts), fmt::bytes(h.size), place_name(l, b.place))),
-                Err(_) => (b.name.clone(), format!("{} · {}", l.pick(texts::common::UNREADABLE), place_name(l, b.place))),
+                Ok(h) => (fmt::datetime(l, h.made, s.zone()), format!("{} · {} · {}", fmt::parts(l, &h.parts), fmt::bytes(h.size), place_name(l, b.place, s.sd_card_in_usb_place))),
+                Err(_) => (b.name.clone(), format!("{} · {}", l.pick(texts::common::UNREADABLE), place_name(l, b.place, s.sd_card_in_usb_place))),
             })
             .collect();
         let rows: Vec<Row> = lines.iter().map(|(title, sub)| Row::new(title).subtitle(sub)).collect();
@@ -1649,7 +1670,7 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
     let location = l.pick(texts::common::LOCATION);
     let y = match &entry.held {
         Err(why) => {
-            let facts = [(l.pick(texts::restore::FOLDER), entry.name.clone()), (location, place_name(l, entry.place).to_string())];
+            let facts = [(l.pick(texts::restore::FOLDER), entry.name.clone()), (location, place_name(l, entry.place, s.sd_card_in_usb_place).to_string())];
             let y = widgets::info_card(&mut c, t, f, top, &facts);
             widgets::footnote(&mut c, t, f, y, &texts::restore::unreadable(l, why))
         }
@@ -1657,7 +1678,7 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
             let mut facts = vec![
                 (l.pick(texts::restore::MADE), fmt::datetime(l, held.made, s.zone())),
                 (l.pick(texts::common::SIZE), fmt::bytes(held.size)),
-                (location, place_name(l, entry.place).to_string()),
+                (location, place_name(l, entry.place, s.sd_card_in_usb_place).to_string()),
             ];
             if let Some(system) = &held.system {
                 facts.push((l.pick(texts::restore::SYSTEM_VERSION), system.clone()));
@@ -2401,7 +2422,12 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
     let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), VERSION.to_string())]);
     let y = widgets::section(&mut c, t, f, y, l.pick(texts::update::ONLINE));
     let y = skyward_online(&mut c, cx, y, &mut out);
-    let points = [l.pick(texts::skyward_update::FROM_GITHUB), l.pick(texts::skyward_update::BOTH_SLOTS), l.pick(texts::skyward_update::REBOOT_TO_USE)];
+    let (github, both) = if cx.state.reflash_recovery_partition {
+        (texts::skyward_update::FROM_GITHUB, texts::skyward_update::BOTH_SLOTS)
+    } else {
+        (texts::skyward_update::FROM_GITHUB_BOOT, texts::skyward_update::BOTH_SLOTS_BOOT)
+    };
+    let points = [l.pick(github), l.pick(both), l.pick(texts::skyward_update::REBOOT_TO_USE)];
     let y = widgets::notes(&mut c, t, f, y + t.m.card_gap, l.pick(texts::common::NOTES), &points);
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::SKYWARD_UPDATE), top)
 }
@@ -2445,7 +2471,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
                 Some(SkywardStage::Download(p)) => downloaded(l, p, job.rate),
                 Some(SkywardStage::Write { done, total }) => {
                     let part = share(done, total);
-                    (l.pick(texts::skyward_update::WRITING), texts::common::share_done(l, percent(part)), Some(part))
+                    (l.pick(if s.reflash_recovery_partition { texts::skyward_update::WRITING } else { texts::skyward_update::WRITING_BOOT }), texts::common::share_done(l, percent(part)), Some(part))
                 }
             };
             let y = widgets::progress_card(c, t, f, y + gap, heading, &detail, share);
@@ -2460,8 +2486,16 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
         }
         Some(SkywardJob { outcome: Some(SkywardEnd::Updated(slots)), .. }) => {
             let detail = match slots.as_slice() {
-                [slot] => texts::skyward_update::in_one(l, version, slot.letter()),
-                [a, b] => texts::skyward_update::in_two(l, version, a.letter(), b.letter()),
+                [slot] => if s.reflash_recovery_partition {
+                    texts::skyward_update::in_one(l, version, slot.letter())
+                } else {
+                    texts::skyward_update::in_one_boot(l, version, slot.letter())
+                },
+                [a, b] => if s.reflash_recovery_partition {
+                    texts::skyward_update::in_two(l, version, a.letter(), b.letter())
+                } else {
+                    texts::skyward_update::in_two_boot(l, version, a.letter(), b.letter())
+                },
                 other => unreachable!("a phone has two slots, and Skyward went into {other:?}"),
             };
             let y = widgets::list(c, t, f, y + gap, &[standing(l.pick(texts::skyward_update::SUCCEEDED), GREEN, Icon::Install, &detail)]).bottom;
@@ -2480,8 +2514,16 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
                 }
                 Some(SkywardEnd::WriteFailed(slots, why)) => {
                     let warning = match slots.as_slice() {
-                        [slot] => texts::skyward_update::partly_one(l, slot.letter()),
-                        [a, b] => texts::skyward_update::partly_two(l, a.letter(), b.letter()),
+                        [slot] => if s.reflash_recovery_partition {
+                            texts::skyward_update::partly_one(l, slot.letter())
+                        } else {
+                            texts::skyward_update::partly_one_boot(l, slot.letter())
+                        },
+                        [a, b] => if s.reflash_recovery_partition {
+                            texts::skyward_update::partly_two(l, a.letter(), b.letter())
+                        } else {
+                            texts::skyward_update::partly_two_boot(l, a.letter(), b.letter())
+                        },
                         other => unreachable!("a phone has two slots, and Skyward was written to {other:?}"),
                     };
                     y = widgets::footnote(c, t, f, y, &warning);
@@ -2721,16 +2763,20 @@ pub fn files(cx: &Ctx) -> Frame {
 pub fn choose(cx: &Ctx, place: Place) -> Frame {
     let (s, l) = (cx.state, cx.state.lang);
     let unreadable;
+    let sd = s.sd_card_in_usb_place;
     let absent = match (place, &s.usb_drive) {
-        (Place::UsbDrive, None) => Some((l.pick(texts::choose::NO_USB_DRIVE), l.pick(texts::choose::CONNECT_USB_DRIVE))),
+        (Place::UsbDrive, None) => Some((
+            l.pick(if sd { texts::choose::NO_SD_AND_USB_DRIVE } else { texts::choose::NO_USB_DRIVE }),
+            l.pick(if sd { texts::choose::CONNECT_SD_AND_USB_DRIVE } else { texts::choose::CONNECT_USB_DRIVE }),
+        )),
         (Place::UsbDrive, Some(UsbDrive::Unreadable(why))) => {
-            unreadable = texts::choose::usb_drive_format(l, why);
-            Some((l.pick(texts::usb_drive::UNREADABLE), unreadable.as_str()))
+            unreadable = if sd { texts::choose::sd_and_usb_drive_format(l, why) } else { texts::choose::usb_drive_format(l, why) };
+            Some((l.pick(if sd { texts::usb_drive::UNREADABLE_SD } else { texts::usb_drive::UNREADABLE }), unreadable.as_str()))
         }
         _ => None,
     };
     let empty = l.pick(texts::choose::NONE);
-    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE))
+    listing(cx, s.folder(Screen::Choose(place)), place_name(l, place, s.sd_card_in_usb_place), absent, empty, Action::ChooseEntry, l.pick(texts::choose::TITLE))
 }
 
 /// A folder laid out as the stock file manager lays one out: the path as
@@ -3097,7 +3143,7 @@ pub fn logs(cx: &Ctx) -> Frame {
     });
     let places = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::logs::TEMPORARY)).subtitle(l.pick(texts::logs::TEMPORARY_NOTE)).trail(Trail::Check(s.logs_to == 0)),
-        Row::new(place_name(l, Place::Storage)).subtitle(storage).trail(Trail::Check(s.logs_to == 1)),
+        Row::new(place_name(l, Place::Storage, s.sd_card_in_usb_place)).subtitle(storage).trail(Trail::Check(s.logs_to == 1)),
     ]);
     out.extend(hits(&places.rows, &[Action::LogsTo(0), Action::LogsTo(1)]));
     let y = widgets::footnote(&mut c, t, f, places.bottom, l.pick(texts::logs::NOTE));

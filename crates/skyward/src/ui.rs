@@ -1430,6 +1430,11 @@ impl<'a> Pages<'a> {
         // over from another build falls back through State::reboot_choice.
         app.state.reboot_edl = cfg.device.reboot_edl;
         app.state.slot_page = cfg.device.slot_page;
+        // A device with boot-as-recovery names the boot partition in the
+        // reflash wording, and one with a card slot names the SD card
+        // alongside the USB drive. Both leave every other device as it was.
+        app.state.reflash_recovery_partition = cfg.device.reflash_recovery_partition;
+        app.state.sd_card_in_usb_place = cfg.device.sd_card_in_usb_place;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot

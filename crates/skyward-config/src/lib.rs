@@ -416,6 +416,15 @@ pub struct Device {
     /// device leaves the row and the search entry out.
     #[serde(default = "default_true")]
     pub slot_page: bool,
+    /// Whether the "flash Skyward again" wording names a recovery
+    /// partition. A device that keeps Skyward in its boot images names
+    /// the boot partition instead.
+    #[serde(default = "default_true")]
+    pub reflash_recovery_partition: bool,
+    /// Whether the removable-drive place names the SD card alongside the
+    /// USB drive. A phone with no card slot leaves it a USB drive alone.
+    #[serde(default)]
+    pub sd_card_in_usb_place: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -828,6 +837,22 @@ impl DeviceConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_device_keeps_the_recovery_and_usb_wording_by_default() {
+        let cfg = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
+        assert!(cfg.device.reflash_recovery_partition);
+        assert!(!cfg.device.sd_card_in_usb_place);
+    }
+
+    #[test]
+    fn a_device_may_name_boot_partitions_and_an_sd_card() {
+        let cfg = DeviceConfig::parse(
+            "[device]\ncodename = \"x\"\nreflash_recovery_partition = false\nsd_card_in_usb_place = true\n",
+        ).unwrap();
+        assert!(!cfg.device.reflash_recovery_partition);
+        assert!(cfg.device.sd_card_in_usb_place);
+    }
+
     use super::*;
 
     #[test]
