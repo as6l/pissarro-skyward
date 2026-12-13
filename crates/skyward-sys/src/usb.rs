@@ -97,8 +97,11 @@ pub fn switch(config: &str, timeout: Duration) -> Result<()> {
             // A port left at nothing has no adb either, so the phone cannot
             // be reached to say why it is that way; adb alone is asked for
             // again when adb was on, and the reason is still the caller's to say.
-            if ADB.load(Ordering::Relaxed) {
-                let _ = set("adb", timeout);
+            // Asking for adb itself needs no second wait: init either starts
+            // adbd or it does not, and a second five-second wait here is what
+            // made turning adb on hold the pages.
+            if ADB.load(Ordering::Relaxed) && config != "adb" {
+                let _ = set_prop("sys.usb.config", "adb");
             }
             Err(e)
         }

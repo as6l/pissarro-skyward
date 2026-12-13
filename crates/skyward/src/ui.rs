@@ -3205,7 +3205,7 @@ impl Pages<'_> {
             }
             Effect::EnterRecovery => self.enter_recovery()?,
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
-            Effect::Adb(on) => self.adb(on, now)?,
+            Effect::Adb(on) => self.adb(on)?,
         }
         Ok(Vec::new())
     }
@@ -3615,15 +3615,22 @@ impl Pages<'_> {
     /// it; file transfer comes back by itself where it is on. A port that
     /// something else has takes adb on, or leaves it, when it comes back
     /// to rest.
-    fn adb(&mut self, on: bool, now: u64) -> Result<()> {
+    fn adb(&mut self, on: bool) -> Result<()> {
         skyward_sys::usb::set_adb(on);
         skyward_sys::kmsg(if on { "adb is turned on" } else { "adb is turned off" })?;
-        if !self.fastboot
-            && !self.sideloading
-            && let Err(e) = skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)
-        {
-            skyward_sys::kmsg(&format!("the port did not go over to adb turned {}: {e:#}", if on { "on" } else { "off" }))?;
-            self.app.report(&format!("{e:#}"), now);
+        if !self.fastboot && !self.sideloading {
+            // init may need seconds to start adbd and hand the port over.
+            // Doing that on the pages' thread froze the switch for that long,
+            // so let the port settle in the background and report to the
+            // kernel log, where the log page can still show it.
+            std::thread::spawn(move || {
+                if let Err(e) = skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT) {
+                    let _ = skyward_sys::kmsg(&format!(
+                        "the port did not go over to adb turned {}: {e:#}",
+                        if on { "on" } else { "off" }
+                    ));
+                }
+            });
         }
         Ok(())
     }
