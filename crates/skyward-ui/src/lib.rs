@@ -29,7 +29,7 @@ pub mod widgets;
 pub use app::App;
 pub use canvas::Canvas;
 pub use color::Rgba;
-pub use font::Fonts;
+pub use font::{Fonts, SystemFont, SystemFonts};
 pub use lang::Lang;
 pub use pages::Ctx;
 pub use surface::Surface;

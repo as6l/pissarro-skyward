@@ -75,6 +75,7 @@ impl App {
                     Switch::Vibrate => &mut self.state.vibrate,
                     Switch::FileTransfer => &mut self.state.file_transfer,
                     Switch::Adb => &mut self.state.adb,
+                    Switch::SystemFont => &mut self.state.system_font,
                     Switch::Compress => &mut self.state.compress,
                     Switch::Verify => &mut self.state.verify,
                     Switch::Signature => &mut self.state.check_signature,

@@ -657,6 +657,8 @@ file_transfer = "檔案傳輸"
 file_transfer_note = "開啟後，可在電腦上管理內部儲存空間中的檔案，需先完成「解密」。"
 adb = "adb 偵錯"
 adb_note = "開啟後，電腦無需螢幕鎖定密碼，即可透過 adb 以 root 權限操作本機。關閉後仍可使用 adb sideload。"
+system_font = "使用系統字型"
+system_font_note = "開啟後，介面將使用本機的系統字型而非內建字型，重新啟動後生效。若無法讀取系統字型，則仍使用內建字型。"
 debugging = "偵錯"
 about = "關於"
 

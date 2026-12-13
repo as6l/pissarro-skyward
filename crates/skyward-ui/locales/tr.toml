@@ -662,6 +662,8 @@ file_transfer = "Dosya aktarımı"
 file_transfer_note = "Açıkken, şifresi çözüldükten sonra dahili depolamadaki dosyalar bilgisayardan yönetilebilir."
 adb = "adb hata ayıklaması"
 adb_note = "Açıkken, bilgisayar ekran kilidi olmadan adb üzerinden bu telefonda root kabuğu alır. adb sideload kapalıyken de çalışır."
+system_font = "Sistem yazı tipini kullan"
+system_font_note = "Açıkken, sayfalar dahili yazı tipi yerine bu telefonun sistem yazı tipini kullanır. Yeniden başlatmadan sonra etkili olur. Sistem yazı tipi okunamazsa dahili olan kullanılır."
 debugging = "Hata ayıklama"
 about = "Hakkında"
 

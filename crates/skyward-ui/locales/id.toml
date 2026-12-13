@@ -657,6 +657,8 @@ file_transfer = "Transfer file"
 file_transfer_note = "Jika aktif, komputer dapat mengelola file di penyimpanan internal setelah penyimpanan itu didekripsi."
 adb = "Proses debug adb"
 adb_note = "Jika aktif, komputer mendapat shell root di ponsel ini melalui adb tanpa kunci layar. adb sideload tetap berfungsi saat nonaktif."
+system_font = "Gunakan font sistem"
+system_font_note = "Jika aktif, halaman memakai font sistem ponsel ini bukan font bawaan. Berlaku setelah mulai ulang. Jika font sistem tidak dapat dibaca, font bawaan yang dipakai."
 debugging = "Proses debug"
 about = "Tentang"
 

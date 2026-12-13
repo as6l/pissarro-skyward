@@ -667,6 +667,8 @@ file_transfer = "Transferência de arquivos"
 file_transfer_note = "Quando ativada, um computador pode gerenciar os arquivos do armazenamento interno, depois que ele for descriptografado."
 adb = "Depuração adb"
 adb_note = "Quando ativada, um computador obtém pelo adb um shell de root neste telefone, sem o bloqueio de tela. O adb sideload funciona mesmo com ela desativada."
+system_font = "Usar a fonte do sistema"
+system_font_note = "Quando ativada, as páginas usam a fonte do sistema deste telefone em vez da incluída. Tem efeito após reiniciar. Se a fonte do sistema não puder ser lida, a incluída é usada."
 debugging = "Depuração"
 about = "Sobre"
 

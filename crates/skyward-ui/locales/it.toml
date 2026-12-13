@@ -667,6 +667,8 @@ file_transfer = "Trasferimento file"
 file_transfer_note = "Se attivo, un computer può gestire i file nella memoria interna, una volta decriptata."
 adb = "Debug adb"
 adb_note = "Se attivo, un computer ottiene tramite adb una shell di root su questo telefono, senza il blocco schermo. adb sideload funziona anche quando è disattivato."
+system_font = "Usa il carattere del sistema"
+system_font_note = "Se attivo, le pagine usano il carattere di sistema di questo telefono invece di quello incluso. Ha effetto dopo un riavvio. Se il carattere di sistema non può essere letto, viene usato quello incluso."
 debugging = "Debug"
 about = "Informazioni"
 

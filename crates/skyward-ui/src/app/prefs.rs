@@ -20,6 +20,8 @@ pub enum Switch {
     FileTransfer,
     /// Give a computer a root shell over adb.
     Adb,
+    /// Use the phone's system font instead of the bundled one.
+    SystemFont,
     /// Compress a backup.
     Compress,
     /// Read a backup back once it is written.

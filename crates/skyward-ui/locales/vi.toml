@@ -662,6 +662,8 @@ file_transfer = "Truyền tệp"
 file_transfer_note = "Khi bật, máy tính có thể quản lý các tệp trong bộ nhớ trong sau khi bộ nhớ được giải mã."
 adb = "Gỡ lỗi adb"
 adb_note = "Khi bật, máy tính có được shell root trên điện thoại này qua adb mà không cần khóa màn hình. adb sideload vẫn hoạt động khi tắt."
+system_font = "Dùng phông chữ hệ thống"
+system_font_note = "Khi bật, các trang dùng phông chữ hệ thống của điện thoại này thay vì phông chữ đi kèm. Có hiệu lực sau khi khởi động lại. Nếu không đọc được phông chữ hệ thống thì dùng phông chữ đi kèm."
 debugging = "Gỡ lỗi"
 about = "Giới thiệu"
 

@@ -753,6 +753,8 @@ file_transfer = "File transfer"
 file_transfer_note = "When on, a computer can manage the files in internal storage, once it is decrypted."
 adb = "adb debugging"
 adb_note = "When on, a computer gets a root shell on this phone over adb, without the screen lock. adb sideload works either way."
+system_font = "Use system font"
+system_font_note = "When on, the pages use this phone's system font instead of the bundled one. Takes effect after a restart. If the system font cannot be read, the bundled one is used."
 debugging = "Debugging"
 about = "About"
 

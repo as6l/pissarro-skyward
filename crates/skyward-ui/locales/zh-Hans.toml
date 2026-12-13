@@ -657,6 +657,8 @@ file_transfer = "文件传输"
 file_transfer_note = "开启后，可在电脑上管理内部存储中的文件，需先完成「解密」。"
 adb = "adb 调试"
 adb_note = "开启后，电脑无需锁屏密码，即可通过 adb 以 root 权限操作本机。关闭后仍可使用 adb sideload。"
+system_font = "使用系统字体"
+system_font_note = "开启后，界面将使用本机的系统字体而非自带字体，重启后生效。若无法读取系统字体，则仍使用自带字体。"
 debugging = "调试"
 about = "关于"
 

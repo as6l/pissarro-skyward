@@ -672,6 +672,8 @@ file_transfer = "Przesyłanie plików"
 file_transfer_note = "Gdy włączone, komputer może zarządzać plikami w pamięci wewnętrznej, o ile jest ona odszyfrowana."
 adb = "Debugowanie adb"
 adb_note = "Gdy włączone, komputer uzyskuje przez adb powłokę roota na tym telefonie bez blokady ekranu. adb sideload działa także, gdy jest wyłączone."
+system_font = "Użyj czcionki systemu"
+system_font_note = "Gdy włączone, strony używają czcionki systemu tego telefonu zamiast dołączonej. Działa po restarcie. Jeśli czcionki systemu nie można odczytać, używana jest dołączona."
 debugging = "Debugowanie"
 about = "Informacje"
 

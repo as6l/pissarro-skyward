@@ -429,7 +429,10 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
     ]);
     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
-    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    let font = widgets::list(&mut c, t, f, general.bottom + t.m.card_gap, &[Row::new(l.pick(texts::settings::SYSTEM_FONT)).icon(SLATE, Icon::Log).trail(Trail::Switch(s.system_font))]);
+    out.extend(hits(&font.rows, &[Action::Toggle(Switch::SystemFont)]));
+    y = widgets::footnote(&mut c, t, f, font.bottom, l.pick(texts::settings::SYSTEM_FONT_NOTE));
+    y = widgets::section(&mut c, t, f, y, "USB");
     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));

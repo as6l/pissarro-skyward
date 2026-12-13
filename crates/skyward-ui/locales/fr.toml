@@ -667,6 +667,8 @@ file_transfer = "Transfert de fichiers"
 file_transfer_note = "Si cette option est activée, un ordinateur peut gérer les fichiers du stockage interne, une fois celui-ci déchiffré."
 adb = "Débogage adb"
 adb_note = "Si cette option est activée, un ordinateur obtient par adb un shell root sur ce téléphone, sans le code de verrouillage. adb sideload fonctionne aussi quand elle est désactivée."
+system_font = "Utiliser la police du système"
+system_font_note = "Si cette option est activée, les pages utilisent la police du système de ce téléphone au lieu de celle fournie. Effet après redémarrage. Si la police du système ne peut pas être lue, la police fournie est utilisée."
 debugging = "Débogage"
 about = "À propos"
 

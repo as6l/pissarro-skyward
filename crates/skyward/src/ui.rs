@@ -1474,7 +1474,32 @@ impl<'a> Pages<'a> {
             missing.push(Missing::Details);
             skyward_info::DeviceInfo::of_config(cfg, battery)
         });
-        let fonts = Fonts::load(font, 0, mono)?;
+        // The phone's system font is read for characters the bundled one
+        // lacks, and can be made the main face from the settings. Ask the
+        // installed system's own font configuration which file that is,
+        // rather than guessing a name: vendors name their CJK font freely
+        // and point `fonts.xml` / `font_fallback.xml` at it. If the system
+        // is not mounted, or the configuration names no font we can read and
+        // that draws a Chinese character, fall back to the usual filenames.
+        let mounted = [
+            PathBuf::from("/mnt/system/system/etc/fonts.xml"),
+            PathBuf::from("/mnt/system/system/etc/font_fallback.xml"),
+            PathBuf::from("/system/etc/fonts.xml"),
+            PathBuf::from("/system/etc/font_fallback.xml"),
+        ];
+        let font_dirs = [
+            PathBuf::from("/mnt/system/system/fonts"),
+            PathBuf::from("/system/fonts"),
+        ];
+        let system = skyward_ui::SystemFont::discover(&mounted, &font_dirs).or_else(|| {
+            skyward_ui::SystemFont::probe(&[
+                (PathBuf::from("/mnt/system/system/fonts/NotoSansCJK-Regular.ttc"), 2),
+                (PathBuf::from("/system/fonts/NotoSansCJK-Regular.ttc"), 2),
+                (PathBuf::from("/mnt/system/system/fonts/NotoSansSC-Regular.otf"), 0),
+                (PathBuf::from("/system/fonts/NotoSansSC-Regular.otf"), 0),
+            ])
+        });
+        let fonts = Fonts::load_system(font, 0, mono, system, kept.system_font())?;
         let mut surface = KmsSurface::open("/dev/dri/card0", cfg.display.fastest_refresh)?;
         let (w, h) = surface.size();
         // A touch controller that follows the panel wakes as the panel goes

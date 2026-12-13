@@ -58,6 +58,9 @@ pub struct Settings {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The pages use the phone's system font instead of the bundled one.
+    /// A font that cannot be read or parsed leaves the bundled one in use.
+    pub system_font: bool,
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
@@ -143,6 +146,7 @@ impl Settings {
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             adb: state.adb,
+            system_font: state.system_font,
             wlan: state.wlan_on,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
@@ -207,6 +211,7 @@ impl Settings {
         }
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
+        state.system_font = self.system_font;
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
@@ -262,6 +267,13 @@ impl Kept {
     /// and with none held, as a recovery starts with.
     pub fn adb(&self) -> bool {
         self.held().map_or_else(|| Settings::default().adb, |settings| settings.adb)
+    }
+
+    /// Whether the pages are to use the phone's system font. The typeface
+    /// is loaded before the settings are applied to the pages, so this is
+    /// read straight from the file, defaulting to the bundled font.
+    pub fn system_font(&self) -> bool {
+        self.held().map_or_else(|| Settings::default().system_font, |settings| settings.system_font)
     }
 }
 

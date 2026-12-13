@@ -54,6 +54,9 @@ pub struct State {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The pages use the phone's system font instead of the bundled one;
+    /// takes effect at the next start, when the typeface is loaded.
+    pub system_font: bool,
     pub reboot: usize,
     /// Whether the phone has Qualcomm's emergency download mode to offer
     /// on the reboot page. A MediaTek bootloader does not.
@@ -298,6 +301,7 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             adb: true,
+            system_font: false,
             reboot: 0,
             reboot_edl: true,
             slot_page: true,
