@@ -44,14 +44,11 @@ serde ={ version = "1.0.228", features = ["derive"] }
 toml = "0.9.8"
 
 [profile.release]
-opt-level = "z"
-# Optimizing across crates at link time does it at the binary's level,
-# for size, over the UI's own.
-lto = false
+opt-level = 3
+# Link-time optimization seals cross-crate calls and inlines across the whole
+# binary. Thin LTO keeps nearly all of full LTO's speed without its build-time
+# and memory cost. Every crate is now built for speed, not size.
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
-
-# The UI draws every pixel of every frame; it is built for speed.
-[profile.release.package.skyward-ui]
-opt-level = 3
