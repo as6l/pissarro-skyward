@@ -25,6 +25,9 @@ status_bar_right_dp = 25.5
 status_bar_bolt_right_dp = 21.5
 
 [modules]
+# The WLAN driver is built into this phone's kernel
+# (CONFIG_WLAN_DRV_BUILD_IN=y, CONFIG_WLAN_VENDOR_MEDIATEK=y), so there are
+# no modules to find or load for it.
 sources = []
 load = []
 
@@ -86,6 +89,27 @@ user = "root"
 groups = ["root"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 
+# MediaTek's connectivity bring-up, as on the other Dimensity phone this
+# recovery supports: the loader opens the connectivity driver's node and
+# sets the chip's shared part up, and the assistant waits for the WLAN
+# driver's node and writes the chip's settings from nvdata to it. Both are
+# started at boot, once the [[owners]] below have handed them their nodes;
+# the assistant's finished write is what the phone's nvram-ready property
+# reports. The driver is built in, so wlan0 is up from boot regardless.
+[[service]]
+path = "/vendor/bin/conninfra_loader"
+libraries = ["/system/lib64", "/vendor/lib64"]
+user = "system"
+groups = ["system"]
+
+[[service]]
+path = "/vendor/bin/wlan_assistant"
+libraries = ["/system/lib64", "/vendor/lib64"]
+user = "wifi"
+# The phone's own init gives the assistant these groups (wlan_assistant.rc);
+# inet lets it open the network socket it writes the chip's settings through.
+groups = ["system", "gps", "inet"]
+
 [[owners]]
 user = "system"
 group = "system"
@@ -110,6 +134,25 @@ group = "root"
 mode = 0o660
 paths = ["/dev/teei_fp"]
 
+# The phone's WLAN and conninfra are built into its kernel, so their nodes
+# exist from boot and the WLAN bring-up, which only hands nodes over when it
+# has to load a driver, does not touch them. Hand them to the accounts the
+# phone's own programs run as here, before those programs start: the loader
+# runs as system and the assistant as wifi, and neither can open a node a
+# recovery's ueventd leaves root's alone. (These same nodes are named in
+# [wlan].nodes too, for a kernel where the driver is a loadable module.)
+[[owners]]
+user = "wifi"
+group = "wifi"
+mode = 0o660
+paths = ["/dev/wmtWifi"]
+
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/conninfra_dev"]
+
 [stock]
 version = "23.2-20261207"
 package = "https://github.com/pissarro-development/LineageOS-Releases/releases/download/v23.2_rev.3/lineage-23.2-20261207-UNOFFICIAL-pissarro.zip"
@@ -125,6 +168,52 @@ efs = ["nvdata", "nvcfg", "protect1", "protect2", "persist", "nvram"]
 [wipe]
 logs = ["/data/vendor/mtklog", "/data/vendor/connsyslog"]
 
+# The WLAN of the Dimensity 920. Its gen4m driver is built into this phone's
+# kernel (CONFIG_WLAN_DRV_BUILD_IN=y), so wlan0 is there from boot and there
+# is no driver to load: switching on is just taking the interface up. The
+# phone's own conninfra_loader and wlan_assistant run as services (below) to
+# power the shared chip and write its settings from nvdata. The bring-up
+# steps here are kept for a kernel that instead has the driver as a module.
+[wlan]
+# No module to load: the driver is built into the kernel. Kept empty, as are
+# modules.sources, so nothing looks for a .ko that this phone does not have.
+modules = []
+# The nodes the connectivity driver makes as it loads. A recovery's ueventd
+# leaves them root's alone, while conninfra_loader runs as system and
+# wlan_assistant as wifi, so neither could open them without this handover.
+nodes = [
+    { user = "wifi", group = "wifi", mode = 0o660, paths = ["/dev/wmtWifi"] },
+    { user = "system", group = "system", mode = 0o660, paths = ["/dev/conninfra_dev"] },
+]
+# wlan_assistant reads the chip's settings from nvdata's APCFG/APRDEB/WIFI.
+# nvdata is already mounted from [partitions], at the phone's own folder;
+# naming it here too is harmless, as a mounted folder is left as it is.
+mounts = [{ partition = "nvdata", at = "/mnt/vendor/nvdata" }]
+# Once the driver's node is there, wlan_assistant writes those settings to it
+# and says so; switching on waits for this so the chip does not keep a made-up
+# address. This is the property the phone's own assistant sets for MediaTek.
+settings = { property = "vendor.mtk.nvram.ready", value = "1" }
+# Switching the chip on is what starts it. The first write of a boot is
+# answered with an error while conninfra calibrates, which takes tens of
+# seconds, though the chip goes on starting; writing again sees it through.
+writes = [{ path = "/dev/wmtWifi", value = "1" }]
+attempts = 5
+# The chip calibrates on the first switch-on of a boot, about a minute. Doing
+# it as the recovery starts spends that while the pages are being looked at,
+# so the WLAN page then has the chip ready in a moment.
+prewarm = true
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+# The supplicant's libraries all live in the vendor/system folders (its
+# crypto comes from conscrypt, which they also provide); this phone has no
+# VNDK apex and no /vendor/lib64/vndk, so those two folders are the path.
+libraries = ["/system/lib64", "/vendor/lib64"]
+# This phone's supplicant is an AIDL HAL (its manifest says format="aidl",
+# and the binary links android.hardware.wifi.supplicant-V5-ndk.so), so it
+# registers under the AIDL name, not the older HIDL @1.4 one. The service
+# directory has to know that exact name or the supplicant is turned away.
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
 
 [properties]
 "ro.crypto.volume.filenames_mode" = "aes-256-cts"
