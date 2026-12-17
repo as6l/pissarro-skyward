@@ -275,10 +275,54 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android-test-apk:
+    name: Build the installable UI test app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # Rust, the Android NDK and cargo-ndk, the same as the recovery build.
+      - uses: ./.github/actions/setup
+      # The Gradle app needs a platform and build tools, which the hosted
+      # image need not carry; the wrapper fetches Gradle itself.
+      - uses: android-actions/setup-android@v3
+      - name: Install the Android SDK pieces Gradle needs
+        run: sdkmanager "platforms;android-35" "build-tools;36.0.0"
+      - name: Set up JDK 17 for Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # The real Skyward UI, cross-compiled to a JNI library for arm64.
+      - name: Build the native Skyward library
+        working-directory: tools/skyward-test/rust
+        run: cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked
+      - name: Package and sign the APK
+        working-directory: tools/skyward-test
+        run: |
+          sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+          ./gradlew --no-daemon assembleRelease
+          unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+          keytool -genkeypair -v -keystore /tmp/skyward-test.jks -alias skyward \
+            -keyalg RSA -keysize 2048 -validity 3650 \
+            -storepass skyward123 -keypass skyward123 \
+            -dname "CN=Skyward Test, OU=Test, O=Skyward, C=CN" >/dev/null
+          "$sdk/build-tools/36.0.0/zipalign" -f -p 4 "$unsigned" skyward-test.apk
+          "$sdk/build-tools/36.0.0/apksigner" sign \
+            --ks /tmp/skyward-test.jks --ks-key-alias skyward \
+            --ks-pass pass:skyward123 --key-pass pass:skyward123 \
+            --v1-signing-enabled false --v2-signing-enabled true skyward-test.apk
+          "$sdk/build-tools/36.0.0/apksigner" verify skyward-test.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: skyward-test-apk-${{ github.ref_name }}
+          path: tools/skyward-test/skyward-test.apk
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish the release
     if: github.ref_type == 'tag'
-    needs: [tag, check, recovery, devices]
+    needs: [tag, check, recovery, devices, android-test-apk]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -293,12 +337,13 @@ jobs:
           path: images
           merge-multiple: true
           skip-decompress: true
-      - name: Sum the zips
+      - name: Sum the downloads
         working-directory: images
-        run: sha256sum -- *.zip > SHA256SUMS
+        run: sha256sum -- *.zip skyward-test.apk > SHA256SUMS
       # Each zip shows on the release as the phone it is for, its model and
       # then its codename, which is how people look for theirs; a device
-      # whose zip is missing stops the release.
+      # whose zip is missing stops the release. The installable UI test app
+      # is attached beside them.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -312,4 +357,5 @@ jobs:
             zip=$(ls images/skyward-"$GITHUB_REF_NAME"-"$device"-*.zip)
             zips+=("$zip#$model ($device)")
           done
+          zips+=("images/skyward-test.apk#Skyward UI test app (apk)")
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS
