@@ -4,19 +4,6 @@
 
 use super::*;
 
-/// Draw a switch's knob travelling over its row, after the page has been
-/// laid down and before what lies over it. The motion holds page
-/// coordinates, so its centre moves up by `offset` on screen. The switch
-/// printed on the page is covered by the track drawn here.
-fn draw_switch_motion(out: &mut Canvas, t: &Theme, offset: f32, m: &SwitchMotion) {
-    let cy = m.cy - offset;
-    // Hide a knob off either end of the page.
-    if cy < -t.m.switch_h || cy > out.h as f32 + t.m.switch_h {
-        return;
-    }
-    widgets::switch_at(out, t, m.right, cy, m.pos, m.scale, Rgba::rgb(255, 255, 255));
-}
-
 impl App {
     /// What the status bar shows, its clock reading `clock`: the battery,
     /// the network joined, the data partition's lock, the slot the system
@@ -566,9 +553,6 @@ impl App {
                 self.spare.clear();
             }
             press_row(out);
-            if let Some(motion) = self.switch_motion {
-                draw_switch_motion(out, t, offset, &motion);
-            }
             if let Some(fold) = &frame.fold {
                 let (_, words) = self.search_words.as_ref().expect("a folding search bar's words are made with its page");
                 fold.draw(out, t, words, offset);
@@ -637,18 +621,9 @@ impl App {
         let level = view.title;
         let blur = if frame.hero.is_some() { 0.0 } else { (1.0 - level) * m.dp(TITLE_BLUR_DP) };
         draw_faded(out, small, 0.0, 0.0, t.pal.text, level, blur);
-        // A list open from a round button lies over all of it, growing out
-        // of the button it opened under as Miuix's popup does.
+        // A list open from a round button lies over all of it.
         if let Some(menu) = &frame.menu {
-            match self.menu_rise {
-                Some((_, level)) => {
-                    let scale = 0.15 + 0.85 * level.clamp(0.0, 1.0);
-                    // The top-right corner, under the round button, stays put.
-                    let (ax, ay) = (menu.at.0 as f32 + menu.canvas.w as f32 - m.dp(8.0), menu.at.1 as f32);
-                    out.lay_scaled(&menu.canvas, menu.at.0, menu.at.1, ax, ay, scale, level.clamp(0.0, 1.0));
-                }
-                None => out.lay(&menu.canvas, menu.at.0, menu.at.1, 1.0),
-            }
+            out.lay(&menu.canvas, menu.at.0, menu.at.1, 1.0);
             shine(out, Group::Menu);
         }
     }

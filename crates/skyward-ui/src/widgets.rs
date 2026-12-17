@@ -1901,6 +1901,9 @@ fn updown(c: &mut Canvas, t: &Theme, right: f32, cy: f32, color: Rgba) {
 // where the words start and how big they are, the tick's centre from the
 // right edge and its stroke, and the deviation of the blur that makes its
 // shadow.
+const CHOICES_W: f32 = 286.0;
+const CHOICES_RIGHT: f32 = 16.7;
+const CHOICES_DROP: f32 = 15.0;
 const CHOICES_RADIUS: f32 = 24.0;
 const CHOICES_PAD: f32 = 8.0;
 const CHOICE_H: f32 = 43.67;
@@ -1910,66 +1913,16 @@ const TICK_RIGHT: f32 = 31.0;
 const TICK_STROKE: f32 = 2.0;
 const CHOICES_SHADOW: f32 = 10.7;
 
-// A dropdown the way Miuix draws it: a round-cornered card with no shadow,
-// its width fitted to the longest name between 200 and 288 dp, 8 dp below
-// its anchor and aligned with the anchor's right edge (Miuix uses Align.End
-// for preference dropdowns), a 16 dp corner, and the chosen name and tick
-// in the accent. While it is open the page under it is dimmed, as Miuix
-// dims a window.
-const DROP_MIN_W: f32 = 200.0;
-const DROP_MAX_W: f32 = 288.0;
-const DROP_DROP: f32 = 8.0;
-const DROP_RADIUS: f32 = 16.0;
-const DROP_TICK: f32 = 16.0;
-// Miuix's `windowDimming`: black at 30% over a light theme, 60% over dark.
-const DROP_DIM_LIGHT: f32 = 0.7;
-const DROP_DIM_DARK: f32 = 0.4;
-
-/// A Miuix dropdown open over the page from `row`, right-aligned with it and
-/// `DROP_DROP` below. The page is first dimmed; the card, sized to the
-/// longest name, then sits over it with ordinary round corners. The chosen
-/// choice carries a tick and the accent, and the one `held` darkens. Returns
-/// each choice's rect.
+/// A list of choices open over the page from `row`, as the stock one
+/// opens: a card lifted off the page, its choices one under another, the
+/// one `chosen` in the accent with a tick, and the one `held` darkened
+/// while a finger holds it. Returns each choice's rect.
 #[allow(clippy::too_many_arguments)]
 pub fn choices(c: &mut Canvas, t: &Theme, f: &Fonts, row: Rect, names: &[&str], chosen: Option<usize>, held: Option<usize>) -> Vec<Rect> {
     let m = &t.m;
-    // Everything drawn so far is the page under the dropdown: dim it before
-    // laying the card down, so the card floats over a scrim as Miuix does.
-    c.dim(if t.dark { DROP_DIM_DARK } else { DROP_DIM_LIGHT });
-    let measure = Canvas::new(0, 0);
-    let widest = names.iter().map(|name| measure.text_width(&f.heading, name, m.dp(CHOICE_PX))).fold(0.0, f32::max);
-    let px = m.dp(CHOICE_PX);
-    // Room for the tick with a gap after the longest word.
-    let wanted = widest + m.dp(DROP_TICK) + m.dp(12.0) + m.dp(CHOICE_TEXT_X) * 2.0;
-    let w = wanted.clamp(m.dp(DROP_MIN_W), m.dp(DROP_MAX_W)).min(m.w as f32 - m.margin * 2.0).ceil();
-    // Miuix aligns preference dropdowns to the anchor's right edge (Align.End).
-    let (x, y) = (row.x + row.w - w, row.y + row.h + m.dp(DROP_DROP));
-    let at = Rect::new(x, y, w, choices_height(t, names.len()));
-    let (Rect { x, y, w, h }, item, pad) = (at, m.dp(CHOICE_H), m.dp(CHOICES_PAD));
-    let rects: Vec<Rect> = (0..names.len()).map(|i| Rect::new(x, y + pad + item * i as f32, w, item)).collect();
-    let held_at = held.map(|i| rects[i]);
-    // Only the row under a finger darkens. Miuix keeps the selected row's
-    // container the same colour as the rest and marks it with a tick alone.
-    let base = t.pal.popup;
-    let grade = |fy: f32| {
-        if held_at.is_some_and(|b| fy >= b.y && fy < b.y + b.h) {
-            over(t.pal.row_press, base)
-        } else {
-            base
-        }
-    };
-    c.fill_round_rect_graded(x, y, w, h, m.dp(DROP_RADIUS), &grade);
-    for (i, (name, at)) in names.iter().zip(&rects).enumerate() {
-        let cy = at.y + at.h / 2.0;
-        let ink = if chosen == Some(i) { t.pal.accent } else { t.pal.text };
-        c.text_vc(&f.heading, name, x + m.dp(CHOICE_TEXT_X), cy, px, ink, Some(w - m.dp(CHOICE_TEXT_X) * 2.0 - m.dp(DROP_TICK) - m.dp(12.0)));
-        if chosen == Some(i) {
-            // Miuix's Ok tick, 16 dp, centred to the right of the name.
-            let tcx = x + w - m.dp(CHOICE_TEXT_X) - m.dp(DROP_TICK) / 2.0;
-            tick(c, t, tcx, cy, t.pal.accent);
-        }
-    }
-    rects
+    let w = m.dp(CHOICES_W);
+    let (x, y) = (row.x + row.w - m.dp(CHOICES_RIGHT) - w, row.y + m.dp(CHOICES_DROP));
+    choice_card(c, t, f, Rect::new(x, y, w, choices_height(t, names.len())), names, chosen, held)
 }
 
 // A list open under a round button of the bar, in dp: how far under the
@@ -2176,33 +2129,13 @@ pub fn device_card_active(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, title:
     Block { bottom: top + h, rows: rects }
 }
 
-/// Where the knob's centre sits, from `left` to `right`, for a knob of
-/// diameter `k` travelling along a track of height `h`: `pos` is 0 off and
-/// 1 on, and may be a little past either end while a spring settles.
-pub fn switch_knob_x(left: f32, right: f32, h: f32, pos: f32) -> f32 {
-    let travel = (right - left - h).max(0.0);
-    left + h / 2.0 + pos * travel
-}
-
-/// A switch in the Miuix style: a capsule track whose colour follows the
-/// knob, and a white knob that slides between its ends. `pos` is 0 off, 1
-/// on, and may overshoot while a spring settles; `scale` grows the knob
-/// while it is pressed. `thumb` overrides the knob's white, where a
-/// disabled switch dims it.
-pub fn switch_at(c: &mut Canvas, t: &Theme, right: f32, cy: f32, pos: f32, scale: f32, thumb: Rgba) {
+pub fn switch(c: &mut Canvas, t: &Theme, right: f32, cy: f32, on: bool) {
     let m = &t.m;
     let (w, h, k) = (m.switch_w, m.switch_h, m.knob);
-    let left = right - w;
-    let f = pos.clamp(0.0, 1.0);
-    c.fill_round_rect(left, cy - h / 2.0, w, h, h / 2.0, mix(t.pal.switch_off, t.pal.accent, f));
-    let kx = switch_knob_x(left, right, h, pos);
-    c.fill_circle(kx, cy, k / 2.0 * scale, thumb);
-}
-
-/// A switch at rest, on or off: the drawing the pages get before a knob is
-/// ever dragged.
-pub fn switch(c: &mut Canvas, t: &Theme, right: f32, cy: f32, on: bool) {
-    switch_at(c, t, right, cy, if on { 1.0 } else { 0.0 }, 1.0, Rgba::rgb(255, 255, 255));
+    let x = right - w;
+    c.fill_round_rect(x, cy - h / 2.0, w, h, h / 2.0, if on { t.pal.accent } else { t.pal.switch_off });
+    let kx = if on { right - h / 2.0 } else { x + h / 2.0 };
+    c.fill_circle(kx, cy, k / 2.0, Rgba::rgb(255, 255, 255));
 }
 
 /// The stock thick slider: a capsule track with the fill and a white knob
@@ -3534,11 +3467,10 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_choices_opens_below_its_anchor_and_ticks_the_one_taken() {
-        // The 17 Ultra, three pixels a dp. A Miuix preference dropdown is
-        // aligned with its anchor's right edge (Align.End), opens 8 dp below
-        // it, fits its longest name between 200 and 288 dp, and marks the
-        // chosen row with a tick in the accent but no darker background.
+    fn a_list_of_choices_opens_where_the_stock_one_does_and_ticks_the_one_taken() {
+        // The 17 Ultra, three pixels a dp: its row of protections spans
+        // 621 to 797, the arrows after its value 1086..1116 by 685..731,
+        // and its list 256..1114 from 666, the tick 1003..1040 by 741..771.
         let t = Theme::light(1200, 2608, 3.0);
         let f = crate::font::bundled();
         let mut c = Canvas::filled(1200, 2608, t.pal.bg);
@@ -3548,19 +3480,15 @@ mod tests {
         let (cy, w, h) = ((arrows.1 + arrows.3) / 2.0, arrows.2 - arrows.0, arrows.3 - arrows.1);
         assert!((arrows.2 - 1116.0).abs() <= 1.0 && (w - 30.0).abs() <= 1.5 && (h - 46.0).abs() <= 1.5, "arrows {arrows:?}");
         assert!((cy - (row.y + row.h / 2.0)).abs() <= 1.0, "the arrows centred on the row: {cy}");
-        let anchor = Rect::new(36.0, 621.0, 1128.0, 176.0);
-        let picks = choices(&mut c, &t, &f, anchor, &["无", "WPA/WPA2-Personal", "WPA3-Personal"], Some(0), None);
+        let stock = Rect::new(36.0, 621.0, 1128.0, 176.0);
+        let picks = choices(&mut c, &t, &f, stock, &["无", "WPA/WPA2-Personal", "WPA3-Personal"], Some(0), None);
         let (first, last) = (picks[0], picks[2]);
-        // Right edge with the anchor (Miuix Align.End), 8 dp (24 px) below.
-        assert!((first.x + first.w - (anchor.x + anchor.w)).abs() <= 0.5, "right-aligned with the anchor: {}", first.x + first.w);
-        assert!((first.y - (anchor.y + anchor.h + t.m.dp(8.0) + t.m.dp(CHOICES_PAD))).abs() <= 0.5, "8 dp below: {}", first.y);
-        // Width fitted to the longest name, within 200..288 dp.
-        assert!(first.w >= t.m.dp(200.0) - 1.0 && first.w <= t.m.dp(288.0) + 1.0, "fitted width: {}", first.w);
-        // All choices share the card's width and sit one under another.
-        assert!((first.w - last.w).abs() <= 0.5 && (last.y - first.y - 2.0 * t.m.dp(CHOICE_H)).abs() <= 1.0, "stacked: {} {}", first.w, last.y);
-        // The tick of the chosen row is drawn in the accent, to its right.
-        let tick = ink_box(&c, Rect::new(first.x + first.w - t.m.dp(70.0), first.y, t.m.dp(60.0), first.h), |p| p[3] > 0 && p[0] != t.pal.popup.r);
-        assert!(tick.0 >= first.x && tick.2 <= first.x + first.w, "tick inside the card: {tick:?}");
+        assert!((first.x - 256.0).abs() <= 0.5 && (first.x + first.w - 1114.0).abs() <= 0.5, "across {}..{}", first.x, first.x + first.w);
+        assert!((first.y - 690.0).abs() <= 0.5 && (last.y + last.h - 1083.0).abs() <= 0.5, "down {}..{}", first.y, last.y + last.h);
+        let tick = ink_box(&c, Rect::new(990.0, first.y, 60.0, first.h), |p| p[2] > 200 && p[0] < 150);
+        let centre = ((tick.0 + tick.2) / 2.0, (tick.1 + tick.3) / 2.0);
+        assert!((centre.0 - 1021.4).abs() <= 1.5 && (centre.1 - 755.9).abs() <= 1.5, "the tick centred where the stock one is: {centre:?}");
+        assert!((tick.2 - tick.0 - 37.0).abs() <= 2.0 && (tick.3 - tick.1 - 30.0).abs() <= 2.0, "and as big: {tick:?}");
     }
 
     #[test]

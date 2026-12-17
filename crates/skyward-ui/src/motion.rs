@@ -30,42 +30,6 @@ impl Spring {
     }
 }
 
-/// A spring that swings past its rest before settling, for the travel of a
-/// switch's knob and the rise of a popup. `period` is the time one swing
-/// would take without damping and `damping` the ratio below one that lets
-/// it overshoot; at rest the spring reads `to`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Swing {
-    start: u64,
-    from: f32,
-    velocity: f32,
-    to: f32,
-    omega: f32,
-    damping: f32,
-}
-
-impl Swing {
-    /// A spring released at `start` from `from`, moving at `velocity` units
-    /// per second, settling at `to`.
-    pub fn new(start: u64, from: f32, velocity: f32, to: f32, period: f32, damping: f32) -> Swing {
-        Swing { start, from, velocity, to, omega: std::f32::consts::TAU / period, damping }
-    }
-
-    /// Where the spring is at `now`, and whether it has come to rest within
-    /// half a thousandth of `to` after its last swing.
-    pub fn at(&self, now: u64) -> (f32, bool) {
-        let t = now.saturating_sub(self.start) as f32 / 1000.0;
-        let (d, w, z) = (self.from - self.to, self.omega, self.damping);
-        let wd = w * (1.0 - z * z).sqrt();
-        let e = (-z * w * t).exp();
-        let x = self.to + e * (d * (wd * t).cos() + (self.velocity + z * w * d) / wd * (wd * t).sin());
-        // The turn after which the swing dies: the last time its envelope
-        // could still be more than half a thousandth from rest.
-        let settled_at = if wd > 0.0 { (8.0f32 / (z * w)).max(0.0) } else { 8.0 / w };
-        (x, t >= settled_at)
-    }
-}
-
 /// How far 0 → 1 a spring of `period` released from rest has come after
 /// `ms` milliseconds.
 pub fn settle(ms: u64, period: f32) -> f32 {
@@ -120,21 +84,6 @@ mod tests {
         assert!(!s.at(2).1, "it has only just left");
         assert!(s.at(1500).1);
         assert!(s.at(1500).0 >= 0.0, "it never crosses back");
-    }
-
-    #[test]
-    fn a_swing_overshoots_then_comes_to_rest_at_its_target() {
-        let s = Swing::new(0, 0.0, 0.0, 1.0, 0.346, 0.6);
-        assert_eq!(s.at(0).0, 0.0, "starts at from");
-        let mut peak = 0.0f32;
-        for ms in (0..1200).step_by(4) {
-            let (x, _) = s.at(ms);
-            peak = peak.max(x);
-        }
-        assert!(peak > 1.05 && peak < 1.2, "it swings past its target: {peak}");
-        assert!(!s.at(50).1, "still moving early on");
-        let (rest, done) = s.at(4000);
-        assert!(done && (rest - 1.0).abs() < 0.002, "settles at to: {rest}");
     }
 
     #[test]

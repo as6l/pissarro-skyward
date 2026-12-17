@@ -412,58 +412,6 @@ impl Canvas {
         }
     }
 
-    /// Lay `layer` over this canvas scaled by `scale` about the screen point
-    /// (`ax`, `ay`), which stays put as the scale changes, at `alpha` of its
-    /// strength. The corner (`x`, `y`) is where the unscaled layer's
-    /// top-left would go. Used to grow a popup out of its anchor. Sampling
-    /// is nearest-neighbour, which is enough for the short rise.
-    pub fn lay_scaled(&mut self, layer: &Canvas, x: i32, y: i32, ax: f32, ay: f32, scale: f32, alpha: f32) {
-        assert!(layer.whole() && self.whole(), "a layer scaled holds all of itself on a whole canvas");
-        if alpha <= 0.0 || scale <= 0.0 {
-            return;
-        }
-        if (scale - 1.0).abs() < 0.001 {
-            self.lay(layer, x, y, alpha);
-            return;
-        }
-        let strength = (alpha * 256.0).round() as u32;
-        let (lw, lh) = (layer.w as i32, layer.h as i32);
-        // Screen position of a layer pixel at scale 1, then pulled toward
-        // the anchor by the scale.
-        let sx = |lx: i32| ax + (x as f32 + lx as f32 - ax) * scale;
-        let ex = |lx: i32| ax + (x as f32 + lx as f32 + 1.0 - ax) * scale;
-        let sy = |ly: i32| ay + (y as f32 + ly as f32 - ay) * scale;
-        let ey = |ly: i32| ay + (y as f32 + ly as f32 + 1.0 - ay) * scale;
-        let px0 = sx(0).floor() as i32;
-        let px1 = ex(lw).ceil() as i32;
-        let py0 = sy(0).floor() as i32;
-        let py1 = ey(lh).ceil() as i32;
-        let (from, to) = self.columns(px0, px1);
-        let (first, last) = self.rows(py0, py1);
-        for py in first..last {
-            let ly = ((py as f32 + 0.5 - ay) / scale + ay - y as f32).floor() as i32;
-            if ly < 0 || ly >= lh {
-                continue;
-            }
-            for px in from..to {
-                let lx = ((px as f32 + 0.5 - ax) / scale + ax - x as f32).floor() as i32;
-                if lx < 0 || lx >= lw {
-                    continue;
-                }
-                let s = &layer.data[((ly * lw + lx) * 4) as usize..((ly * lw + lx) * 4 + 4) as usize];
-                if s[3] == 0 {
-                    continue;
-                }
-                let i = self.at(px, py);
-                let d = &mut self.data[i..i + 4];
-                let a = ((s[3] as u32 + (s[3] as u32 >> 7)) * strength) >> 8;
-                for k in 0..3 {
-                    d[k] = ((s[k] as u32 * a + d[k] as u32 * (256 - a) + 128) >> 8) as u8;
-                }
-            }
-        }
-    }
-
     /// Where `layer` was laid with its top-left corner at (`x`, `y`), show
     /// `now` instead, `level` of the way: as if `now` had been laid there
     /// over what `layer` covered. `now` is as big as `layer` and covers
@@ -1526,31 +1474,6 @@ mod tests {
         assert_eq!(dst.data[at(3, 1)..at(3, 1) + 4], [90, 120, 150, 255]);
         assert_eq!(dst.data[at(4, 2)..at(4, 2) + 4], [90, 120, 150, 255]);
         assert_eq!(dst.data[at(5, 2)], 0);
-    }
-
-    #[test]
-    fn a_layer_scaled_grows_out_of_its_anchor() {
-        // A 10x10 opaque red layer, its top-left at (10, 10) on a clear
-        // canvas. At scale one it covers exactly 10..20 in each direction.
-        let layer = Canvas::filled(10, 10, Rgba::rgb(200, 30, 40));
-        let mut dst = Canvas::filled(30, 30, Rgba::rgb(0, 0, 0));
-        dst.lay_scaled(&layer, 10, 10, 20.0, 20.0, 1.0, 1.0);
-        assert_eq!(dst.data[dst.at(19, 19)..dst.at(19, 19) + 3], [200, 30, 40], "inside at scale one");
-        assert_eq!(dst.data[dst.at(20, 20)..dst.at(20, 20) + 3], [0, 0, 0], "outside at scale one");
-
-        // At half scale about (20, 20) the far corner comes to rest at
-        // (15, 15), so the layer occupies 15..20.
-        let mut half = Canvas::filled(30, 30, Rgba::rgb(0, 0, 0));
-        half.lay_scaled(&layer, 10, 10, 20.0, 20.0, 0.5, 1.0);
-        assert_eq!(half.data[half.at(16, 16)..half.at(16, 16) + 3], [200, 30, 40], "inside at half scale");
-        assert_eq!(half.data[half.at(14, 14)..half.at(14, 14) + 3], [0, 0, 0], "outside at half scale");
-
-        // Anchored at its own top-left corner, that corner stays put at
-        // every scale, while the far edge moves in.
-        let mut corner = Canvas::filled(30, 30, Rgba::rgb(0, 0, 0));
-        corner.lay_scaled(&layer, 10, 10, 10.0, 10.0, 0.5, 1.0);
-        assert_eq!(corner.data[corner.at(10, 10)..corner.at(10, 10) + 3], [200, 30, 40], "corner holds");
-        assert_eq!(corner.data[corner.at(15, 15)..corner.at(15, 15) + 3], [0, 0, 0], "far edge moved in");
     }
 }
 

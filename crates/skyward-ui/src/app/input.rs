@@ -3,65 +3,7 @@
 
 use super::*;
 
-/// How long a switch's knob takes to spring to its end, matching Miuix's
-/// `folmeSpring(damping = 0.6, response = 0.346)`.
-const SWITCH_PERIOD: f32 = 0.346;
-const SWITCH_DAMPING: f32 = 0.6;
-/// How far a pressed knob grows, matching Miuix's 1.127.
-const SWITCH_PRESS_SCALE: f32 = 1.127;
-
 impl App {
-    /// Whether `action` is one a switch row answers, and where its knob
-    /// lies: the track's right edge and centre line on the page, plus how
-    /// far it is from off to on. A switch's track sits at the right of its
-    /// row, inside the card's margin.
-    fn switch_track(&self, action: &Action) -> Option<(f32, f32, f32, f32)> {
-        let m = self.theme().m;
-        let row = self.frame.as_ref()?.hits.iter().find(|h| &h.action == action)?.rect;
-        let right = row.x + row.w - m.inner;
-        let cy = row.y + row.h / 2.0;
-        let travel = (m.switch_w - m.switch_h).max(0.0);
-        Some((right, cy, right - m.switch_w, travel))
-    }
-
-    /// The on/off a switch action will toggle to: the opposite of what its
-    /// control shows now. Mount rows, permission bits and every settings
-    /// switch are covered; `from` is where the knob starts.
-    fn switch_from(&self, action: &Action) -> Option<f32> {
-        let on = match action {
-            Action::Toggle(switch) => match switch {
-                Switch::Vibrate => self.state.vibrate,
-                Switch::FileTransfer => self.state.file_transfer,
-                Switch::Ftp => unreachable!("FTP is a choice, not a switch"),
-                Switch::Adb => self.state.adb,
-                Switch::SystemFont => self.state.system_font,
-                Switch::Compress => self.state.compress,
-                Switch::Verify => self.state.verify,
-                Switch::Signature => self.state.check_signature,
-                Switch::KeepRecovery => self.state.keep_recovery,
-                Switch::ShowPassword => self.state.show_password,
-                Switch::KeepBackups => self.state.keep_backups,
-                Switch::KeepSystems => self.state.keep_systems,
-                Switch::SystemTimeZone => self.state.follow_system_zone,
-                Switch::Wlan => !matches!(self.state.wlan.as_ref().map(|w| &w.power), Some(Power::Off | Power::Failed(_)) | None),
-            },
-            Action::MountToggle(i) => self.state.mounts.as_ref().ok().and_then(|m| m.get(*i)).is_some_and(|r| r.mounted),
-            Action::ModeBit(bit) => self.state.file.as_ref().is_some_and(|e| e.mode & bit != 0),
-            _ => return None,
-        };
-        Some(if on { 1.0 } else { 0.0 })
-    }
-
-    /// Start a switch motion at `pos`: a spring takes it to `to` while the
-    /// knob grows from `scale` to one. Used for a tap (from the far end) and
-    /// for the release of a drag (from where the finger left it).
-    fn spring_switch(&mut self, motion: &mut SwitchMotion, to: f32, scale_to: f32, now: u64) {
-        motion.to = to;
-        motion.spring = Some(Swing::new(now, motion.pos, 0.0, to, SWITCH_PERIOD, SWITCH_DAMPING));
-        motion.scale_spring = Some(Swing::new(now, motion.scale, 0.0, scale_to, 0.18, SWITCH_DAMPING));
-        self.dirty = true;
-    }
-
     pub fn touch(&mut self, mut ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
         // A finger on the dark panel lights nothing, as on the phone's own
         // system, where the power key lights it.
@@ -264,28 +206,6 @@ impl App {
                         let knob_x = track.x + (track.w - track.h) * self.state.confirm;
                         Drag::Confirm { which, track, grab: x - knob_x }
                     }
-                    // A finger on a switch's knob takes hold of it, to
-                    // slide it along its track. Other switches still turn
-                    // by a tap on their row.
-                    Some((action, _)) if self.switch_from(&action).is_some() && self.on_switch_knob(&action, x) => {
-                        let (right, cy, left, travel) = self.switch_track(&action).expect("checked above");
-                        let pos = self.switch_from(&action).expect("checked above");
-                        let knob_x = widgets::switch_knob_x(left, right, m.switch_h, pos);
-                        let motion = SwitchMotion {
-                            action,
-                            right,
-                            cy,
-                            from: pos,
-                            to: pos,
-                            pos,
-                            spring: None,
-                            scale: SWITCH_PRESS_SCALE,
-                            scale_spring: Some(Swing::new(now, 1.0, 0.0, SWITCH_PRESS_SCALE, 0.18, SWITCH_DAMPING)),
-                        };
-                        self.switch_motion = Some(motion);
-                        self.dirty = true;
-                        Drag::SwitchKnob { motion, left, travel, grab: x - knob_x }
-                    }
                     Some((Action::Pattern, _)) => {
                         self.state.pattern.clear();
                         self.trace(&t, x, y + scroll);
@@ -391,17 +311,6 @@ impl App {
                     self.set_slider(&t, which, track, x);
                     self.drag = Drag::Slider(which, track);
                 }
-                Drag::SwitchKnob { mut motion, left, travel, grab } => {
-                    // The knob follows the finger, held to the track with a
-                    // little rubber past either end. It is drawn at `pos` on
-                    // the next frame.
-                    let raw = (x - grab - left - m.switch_h / 2.0) / travel.max(1.0);
-                    motion.pos = raw.clamp(0.0, 1.0);
-                    motion.spring = None;
-                    self.switch_motion = Some(motion);
-                    self.drag = Drag::SwitchKnob { motion, left, travel, grab };
-                    self.dirty = true;
-                }
                 Drag::Confirm { which, track, grab } => {
                     let travel = (track.w - track.h).max(1.0);
                     self.state.confirm = ((x - grab - track.x) / travel).clamp(0.0, 1.0);
@@ -443,24 +352,6 @@ impl App {
                 Drag::Press { x, action: Some(a), .. } => {
                     if let Some(p) = &mut self.row_press {
                         p.lift(now);
-                    }
-                    // A tap on a switch's row toggles it with the same travel
-                    // a drag does: the knob springs from where it was.
-                    if let (Some(from), Some((right, cy, _, _))) = (self.switch_from(&a), self.switch_track(&a)) {
-                        let mut motion = SwitchMotion {
-                            action: a,
-                            right,
-                            cy,
-                            from,
-                            to: from,
-                            pos: from,
-                            spring: None,
-                            scale: 1.0,
-                            scale_spring: None,
-                        };
-                        let to = if from < 0.5 { 1.0 } else { 0.0 };
-                        self.spring_switch(&mut motion, to, 1.0, now);
-                        self.switch_motion = Some(motion);
                     }
                     let field = self.field.take();
                     fx.extend(self.act(a, now));
@@ -510,21 +401,6 @@ impl App {
                     let depth = widgets::back_cue_depth(&t, travel);
                     self.cue = Some((from_left, cy, Spring::new(now, depth, 0.0, 0.15)));
                     self.dirty = true;
-                }
-                Drag::SwitchKnob { mut motion, .. } => {
-                    // Let go past the middle, and the switch goes the other
-                    // way; short of it, the knob springs back where it was.
-                    let action = motion.action;
-                    let target = if motion.pos >= 0.5 { 1.0 } else { 0.0 };
-                    let changed = (target - motion.from).abs() >= 0.5;
-                    self.spring_switch(&mut motion, target, 1.0, now);
-                    self.switch_motion = Some(motion);
-                    if changed && self.state.vibrate {
-                        fx.push(Effect::Haptic);
-                    }
-                    if changed {
-                        fx.extend(self.act(action, now));
-                    }
                 }
                 Drag::Confirm { which, track, .. } => {
                     let done = self.state.confirm > SLID;
@@ -783,17 +659,6 @@ impl App {
         x >= knob_x && x <= knob_x + track.h
     }
 
-    /// Whether `x` is over a switch's knob: its circle, with a little room
-    /// around it so a near miss still takes hold rather than scrolling.
-    fn on_switch_knob(&self, action: &Action, x: f32) -> bool {
-        let m = self.theme().m;
-        let Some((right, _, left, _)) = self.switch_track(action) else { return false };
-        let Some(pos) = self.switch_from(action) else { return false };
-        let knob_x = widgets::switch_knob_x(left, right, m.switch_h, pos);
-        let reach = m.knob / 2.0 + m.dp(8.0);
-        (x - knob_x).abs() <= reach
-    }
-
     fn repaint_confirm(&mut self, t: &Theme, f: &Fonts, which: Confirm, track: Rect) {
         self.paint_knob(t, f, which, track);
         self.dirty = true;
@@ -1007,89 +872,5 @@ mod tests {
         app.touch(Touch::Move(0, 40.0, 2100.0), &f, 32);
         app.touch(Touch::Up(0), &f, 40);
         assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
-    }
-
-    /// The knob centre of a switch row, in screen coordinates.
-    fn knob_spot(app: &App, action: Action) -> (f32, f32, f32, f32) {
-        let (right, cy, left, travel) = app.switch_track(&action).expect("a switch");
-        let pos = app.switch_from(&action).expect("a switch");
-        let scroll = app.top().1;
-        let m = app.theme().m;
-        (widgets::switch_knob_x(left, right, m.switch_h, pos), cy - scroll, travel, m.switch_h)
-    }
-
-    #[test]
-    fn tapping_a_switch_flicks_its_knob_and_it_settles() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Settings, W, H, PPD);
-        app.state.vibrate = false;
-        app.refresh();
-        app.frame(&f, &i);
-        tap_at(&mut app, &f, &i, Action::Toggle(Switch::Vibrate), 1000);
-        assert!(app.state.vibrate, "the tap still toggles the setting");
-        let motion = app.switch_motion.expect("a knob now travels");
-        assert_eq!(motion.from, 0.0);
-        assert_eq!(motion.to, 1.0);
-        assert!(motion.spring.is_some(), "it springs to its end");
-        assert_eq!(app.deadline(1000), Some(0), "frames follow while it moves");
-        app.tick(5000);
-        assert!(app.switch_motion.is_none(), "once settled the knob is gone");
-    }
-
-    #[test]
-    fn dragging_a_switch_knob_past_the_middle_turns_it_on() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Settings, W, H, PPD);
-        app.state.vibrate = false;
-        app.refresh();
-        app.frame(&f, &i);
-        let (kx, ky, travel, _) = knob_spot(&app, Action::Toggle(Switch::Vibrate));
-        app.touch(Touch::Down(0, kx, ky), &f, 1000);
-        assert!(matches!(app.drag, Drag::SwitchKnob { .. }), "the knob was taken hold of");
-        assert!(app.switch_motion.as_ref().unwrap().scale > 1.0, "the knob grows under the finger");
-        // Drag beyond the far end; the knob follows and clamps at one.
-        app.touch(Touch::Move(0, kx + travel + 50.0, ky), &f, 1020);
-        assert_eq!(app.switch_motion.as_ref().unwrap().pos, 1.0);
-        app.touch(Touch::Up(0), &f, 1040);
-        assert!(app.state.vibrate, "released past the middle, it is on");
-        assert_eq!(app.switch_motion.as_ref().unwrap().to, 1.0);
-    }
-
-    #[test]
-    fn dragging_a_switch_knob_back_short_of_the_middle_leaves_it_off() {
-        let (f, i) = (fonts(), info());
-        let mut app = App::new(Screen::Settings, W, H, PPD);
-        app.state.vibrate = false;
-        app.refresh();
-        app.frame(&f, &i);
-        let (kx, ky, travel, _) = knob_spot(&app, Action::Toggle(Switch::Vibrate));
-        app.touch(Touch::Down(0, kx, ky), &f, 1000);
-        // Take hold, move a little, then let go before the middle.
-        app.touch(Touch::Move(0, kx + travel * 0.2, ky), &f, 1020);
-        app.touch(Touch::Up(0), &f, 1040);
-        assert!(!app.state.vibrate, "short of the middle it stays off");
-        assert_eq!(app.switch_motion.as_ref().unwrap().to, 0.0, "the knob springs back");
-    }
-
-    #[test]
-    fn opening_a_menu_starts_its_rise_and_it_settles() {
-        let mut app = App::new(Screen::Home, W, H, PPD);
-        assert!(app.menu_rise.is_none());
-        app.tick(1000);
-        // Opening the folder menu, however it was asked for, shows on the
-        // next tick as a menu that was not there before.
-        app.state.folder_menu = true;
-        app.tick(1000);
-        let rise = app.menu_rise.expect("the menu is rising");
-        assert!((rise.1 - 0.0).abs() < 0.001, "it starts small");
-        assert_eq!(app.deadline(1000), Some(0), "frames follow while it rises");
-        app.tick(5000);
-        assert!(app.menu_rise.is_none(), "the rise settles");
-        // Closing and reopening starts it again.
-        app.state.folder_menu = false;
-        app.tick(5001);
-        app.state.folder_menu = true;
-        app.tick(5002);
-        assert!(app.menu_rise.is_some(), "a new opening rises again");
     }
 }
