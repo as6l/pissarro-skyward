@@ -150,7 +150,32 @@ jobs:
       - name: Take the libraries out of the stock package
         run: |
           mkdir -p stock/libraries
-          tools/skyward-pack libraries --config "devices/${{ matrix.device }}.toml" --out stock/libraries
+          # The WLAN programs and the vendor libraries they need carried in
+          # the ramdisk, so the WLAN works with no dynamic partition mounted.
+          # The phone's keys (teei, keymaster, gatekeeper) are deliberately
+          # left out and still come from the vendor partition. NAME is where
+          # the file lands under stock/libraries; PATH is where it lies in
+          # the vendor partition.
+          # Baked into the ramdisk as plain files, so a flash or a phone
+          # whose system will not come up still has them; written by their
+          # own names, so a newer stock build just brings newer files.
+          vendor=()
+          if [ "${{ matrix.device }}" = "pissarro" ]; then
+            for lib in \
+              android.hardware.security.keymint-V1-ndk.so \
+              android.hardware.security.secureclock-V1-ndk.so \
+              android.hardware.wifi.common-V2-ndk.so \
+              android.hardware.wifi.supplicant-V5-ndk.so \
+              android.system.keystore2-V1-ndk.so \
+              libkeystore-engine-wifi-hidl.so \
+              libnl.so; do
+              vendor+=("--vendor-file" "self/lib64/$lib=/lib64/$lib")
+            done
+            vendor+=("--vendor-file" "self/bin/wpa_supplicant=/bin/hw/wpa_supplicant")
+            vendor+=("--vendor-file" "self/bin/wlan_assistant=/bin/wlan_assistant")
+            vendor+=("--vendor-file" "self/bin/conninfra_loader=/bin/conninfra_loader")
+          fi
+          tools/skyward-pack libraries --config "devices/${{ matrix.device }}.toml" --out stock/libraries "${vendor[@]}"
           IMG=stock/libraries/system.img
           if ! command -v debugfs >/dev/null 2>&1; then
             echo "debugfs is not here; the recovery is packed without extra libraries"
@@ -218,6 +243,18 @@ jobs:
           for so in stock/libraries/*.so; do
             [ -f "$so" ] || continue
             extra+=(--add "/system/lib64/$(basename "$so")=$so")
+          done
+          # The phone's own programs and the vendor libraries they need go
+          # into the ramdisk's own folders, so they run with no dynamic
+          # partition mounted at all. The ramdisk carries no file by these
+          # names, so nothing is overwritten.
+          for so in stock/libraries/self/lib64/*; do
+            [ -f "$so" ] || continue
+            extra+=(--add "/system/lib64/$(basename "$so")=$so")
+          done
+          for program in stock/libraries/self/bin/*; do
+            [ -f "$program" ] || continue
+            extra+=(--add "/system/bin/$(basename "$program")=$program")
           done
           tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \

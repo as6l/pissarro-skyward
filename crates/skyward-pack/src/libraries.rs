@@ -15,10 +15,12 @@
 //! about a filesystem the stock build may change between releases.
 
 use anyhow::{Context, Result};
+use fs_erofs::{FileType, Filesystem};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use unpayload::{ExtractOptions, Payload};
+use std::sync::Arc;
+use unpayload::{ExtractOptions, ImageOptions, Payload, ReadAt};
 
 /// The partition these libraries and the runtime bundle live in.
 const PARTITION: &str = "system";
@@ -64,5 +66,66 @@ pub fn take(package: &str, out: &Path) -> Result<()> {
         "of a kind not named here"
     };
     println!("the {PARTITION} partition is {kind}; wrote {} ({} bytes)", into.display(), image.size);
+    Ok(())
+}
+
+/// A partition in the stock package, read where the erofs filesystem asks
+/// for it, so only the parts of the package that hold the named files are
+/// downloaded. The same reader the recovery uses to open a vendor image is
+/// used here, with no outside tool needed.
+struct VendorImage(unpayload::PartitionImage);
+
+impl fs_core::BlockRead for VendorImage {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        self.0.read_exact_at(buf, offset).map_err(fs_core::Error::Io)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.0.size()
+    }
+}
+
+/// Take files out of the `vendor` partition of the stock package at
+/// `package` and write each to the path paired with it in `files`.
+///
+/// These are the programs a recovery runs from the phone's own vendor
+/// partition together with the libraries they ask for that the recovery's
+/// own library folder lacks. Putting them in the ramdisk lets the recovery
+/// run with no system partition mounted at all: a phone being flashed, or
+/// one whose system cannot be mounted, still has its keys and its WLAN.
+/// Only the parts of the package holding these files are downloaded, each
+/// checked against the package's own sum. The partition is opened once for
+/// all of them.
+pub fn take_vendor(package: &str, files: &[String]) -> Result<()> {
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for entry in files {
+        let (name, path) = entry.split_once('=').with_context(|| format!("{entry} is not NAME=PATH"))?;
+        anyhow::ensure!(!name.is_empty() && !path.is_empty(), "{entry} has an empty name or path");
+        pending.push((name.to_string(), path.to_string()));
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let payload = Payload::open_url(package).with_context(|| format!("open {package}"))?;
+    let image = payload
+        .open_image("vendor", &ImageOptions::default())
+        .context("open the vendor partition of the stock package")?;
+    let filesystem = Filesystem::open(Arc::new(VendorImage(image))).context("read the vendor filesystem")?;
+    for (name, path) in pending {
+        let into = Path::new(&name);
+        if into.exists() {
+            continue;
+        }
+        if let Some(parent) = into.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
+        }
+        let inode = filesystem.lookup_path(&path).with_context(|| format!("look for {path} in vendor"))?;
+        anyhow::ensure!(inode.file_type() == FileType::RegularFile, "{path} is not a file in vendor");
+        let size = usize::try_from(inode.size).context("a file too large to hold")?;
+        let mut data = vec![0u8; size];
+        filesystem.read_file(&inode, 0, &mut data).with_context(|| format!("read {path}"))?;
+        fs::write(into, &data).with_context(|| format!("write {}", into.display()))?;
+        println!("took {path} out of vendor: {} bytes -> {}", data.len(), into.display());
+    }
     Ok(())
 }

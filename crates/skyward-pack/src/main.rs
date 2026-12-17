@@ -123,6 +123,12 @@ enum Cmd {
         /// The folder to write the libraries under.
         #[arg(long)]
         out: PathBuf,
+        /// A file to take out of the vendor partition of the stock package
+        /// as `NAME=PATH`: the name it has under `out`, and its path in
+        /// vendor. Repeat for each program or library the recovery has to
+        /// carry in its ramdisk to run with no system partition mounted.
+        #[arg(long = "vendor-file", value_name = "NAME=PATH")]
+        vendor_files: Vec<String>,
     },
 }
 
@@ -194,9 +200,19 @@ fn main() -> Result<()> {
             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
             described::take(&stock.package, &partitions, &out)
         }
-        Cmd::Libraries { config, out } => {
+        Cmd::Libraries { config, out, vendor_files } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
-            libraries::take(&stock.package, &out)
+            libraries::take(&stock.package, &out)?;
+            // NAME is relative to `out`, PATH is the file's place in vendor.
+            let pairs: Vec<String> = vendor_files
+                .iter()
+                .map(|entry| {
+                    let (name, path) = entry.split_once('=').with_context(|| format!("{entry} is not NAME=PATH"))?;
+                    ensure!(!name.is_empty() && !path.is_empty(), "{entry} has an empty name or path");
+                    Ok(format!("{}={}", out.join(name).display(), path))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            libraries::take_vendor(&stock.package, &pairs)
         }
     }
 }

@@ -96,14 +96,20 @@ ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 # started at boot, once the [[owners]] below have handed them their nodes;
 # the assistant's finished write is what the phone's nvram-ready property
 # reports. The driver is built in, so wlan0 is up from boot regardless.
+#
+# These programs, wpa_supplicant and the vendor libraries they need are
+# carried in the ramdisk (see .github/workflows/build.yml), under the
+# recovery's own /system/bin and /system/lib64. They run from there so the
+# WLAN stays usable when the phone's dynamic partitions are not mounted at
+# all: a device being flashed, or one whose system will not come up.
 [[service]]
-path = "/vendor/bin/conninfra_loader"
+path = "/system/bin/conninfra_loader"
 libraries = ["/system/lib64", "/vendor/lib64"]
 user = "system"
 groups = ["system"]
 
 [[service]]
-path = "/vendor/bin/wlan_assistant"
+path = "/system/bin/wlan_assistant"
 libraries = ["/system/lib64", "/vendor/lib64"]
 user = "wifi"
 # The phone's own init gives the assistant these groups (wlan_assistant.rc);
@@ -203,10 +209,13 @@ attempts = 5
 # so the WLAN page then has the chip ready in a moment.
 prewarm = true
 interface = "wlan0"
-supplicant = "/vendor/bin/hw/wpa_supplicant"
-# The supplicant's libraries all live in the vendor/system folders (its
-# crypto comes from conscrypt, which they also provide); this phone has no
-# VNDK apex and no /vendor/lib64/vndk, so those two folders are the path.
+supplicant = "/system/bin/wpa_supplicant"
+# The supplicant and the libraries only its HAL needs — the MediaTek and
+# keystore NDK libraries, libnl and the keystore engine — are carried in the
+# ramdisk's /system/lib64, so they are there with no partition mounted. The
+# rest of its libraries are the recovery's own. /vendor/lib64 stays last for
+# a boot where the partition is mounted, where these come from then makes
+# no difference: the ramdisk holds the very same files.
 libraries = ["/system/lib64", "/vendor/lib64"]
 # This phone's supplicant is an AIDL HAL (its manifest says format="aidl",
 # and the binary links android.hardware.wifi.supplicant-V5-ndk.so), so it
