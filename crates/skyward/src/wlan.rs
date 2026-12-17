@@ -791,14 +791,15 @@ impl Station {
 static IN_PROGRAM: Mutex<()> = Mutex::new(());
 
 pub(crate) fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
-    // A lock held here must never leave the page's switch waiting without
-    // an answer: a blocking wait would keep it at "Starting" for as long
-    // as the other bring-up takes. Say at once that one is under way, so
-    // the page can show the reason and be tried again.
-    let _line = match IN_PROGRAM.try_lock() {
+    // The warm-up and the page's switch are threads of this one program, and
+    // the warm-up holds this line while the chip calibrates. Wait for it:
+    // once it is done bring_up_driver finds the interface already up and
+    // returns at once, so the switch simply comes on instead of being told
+    // the WLAN is being brought up already. A poisoned lock still carries
+    // the bring-up, so recover it rather than failing the switch.
+    let _line = match IN_PROGRAM.lock() {
         Ok(held) => held,
-        Err(std::sync::TryLockError::WouldBlock) => bail!("the WLAN is being brought up already"),
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(poisoned) => poisoned.into_inner(),
     };
     let _one_at_a_time = BringingUp::take()?;
     bring_up_driver(cfg, modules)
