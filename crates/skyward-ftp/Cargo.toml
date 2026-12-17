@@ -1,0 +1,15 @@
+[package]
+name = "skyward-ftp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+russh = "0.66.2"
+russh-sftp = "4.0.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time", "io-util"] }
+getrandom = "0.3"

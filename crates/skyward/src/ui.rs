@@ -1,6 +1,7 @@
 use crate::backup;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
+use crate::ftp;
 use crate::haptics::Haptics;
 use crate::relabel;
 use crate::input::{monotonic_ms, Event, Inputs};
@@ -38,7 +39,7 @@ use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
+    FileRow, FileTask, FolderRefused, FsAction, FsRow, FtpMode, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
     Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
@@ -1374,6 +1375,20 @@ struct Pages<'a> {
     /// storage while that is open; one that does not start says why on
     /// screen, and the recovery carries on.
     transfer: Option<Transfer>,
+    /// FTP serving the files over the network while its switch is on.
+    ftp: Option<ftp::Service>,
+    /// The reply owed to an FTP login whose password is being tried as an
+    /// unlock on the decryptor just now.
+    ftp_pending: Option<std::sync::mpsc::Sender<bool>>,
+    /// The closed-try count last kept, so a new one is saved at once rather
+    /// than only when FTP is turned off (a recovery can restart without).
+    ftp_saved_failures: u32,
+    /// The password of a successful unlock, shared with the FTP server so
+    /// either the pages or an FTP login can open the data and both know it.
+    ftp_secret: ftp::SharedSecret,
+    /// The password typed at the pages, kept until its unlock ends so a
+    /// success can be shared with FTP.
+    unlock_code: Option<Vec<u8>>,
     /// A sideload has the port, which goes back to rest once it ends.
     sideloading: bool,
     misc: PathBuf,
@@ -1721,6 +1736,11 @@ impl<'a> Pages<'a> {
             fastboot,
             port_at,
             transfer,
+            ftp: None,
+            ftp_pending: None,
+            ftp_saved_failures: ftp::read_failures(),
+            ftp_secret: ftp::secret(),
+            unlock_code: None,
             sideloading: false,
             misc: bcb::misc(),
             kept: request.work.lasts(),
@@ -1978,6 +1998,7 @@ impl<'a> Pages<'a> {
         self.updates_told(now)?;
         self.skyward_told(now)?;
         self.decrypt_told(now)?;
+        self.ftp_told(now)?;
         self.shell_told()?;
         self.take_in(drive_told, now)?;
         self.offer_storage(now)
@@ -2775,6 +2796,24 @@ impl Pages<'_> {
     fn decrypt_told(&mut self, now: u64) -> Result<()> {
         let Some(ended) = self.decryptor.as_ref().and_then(Decryptor::ended) else { return Ok(()) };
         self.decryptor = None;
+        // An unlock asked for by an FTP login answers the waiting FTP
+        // thread instead of the pages; the password was judged in the gate
+        // there, so no page is told. A successful one still opens the data.
+        if let Some(reply) = self.ftp_pending.take() {
+            let worked = match &ended {
+                decrypt::Ended::Unlocked { still: Ok(still), .. } => {
+                    self.closed = still.clone();
+                    true
+                }
+                decrypt::Ended::Opened(Ok(_)) => true,
+                _ => false,
+            };
+            let _ = reply.send(worked);
+            if worked {
+                show_closed(&mut self.app, &self.closed, now)?;
+            }
+            return Ok(());
+        }
         match ended {
             decrypt::Ended::Opened(Ok(opening)) => {
                 if let Some(mounted) = &opening.mounted {
@@ -2797,6 +2836,12 @@ impl Pages<'_> {
             }
             decrypt::Ended::Unlocked { still: Ok(still), .. } => {
                 self.closed = still;
+                // The pages just unlocked the data; share that password so
+                // FTP can compare against it without asking the secure world
+                // again, even if its server starts later.
+                if let Some(code) = self.unlock_code.take() {
+                    *self.ftp_secret.lock().expect("the shared password is not poisoned") = Some(code);
+                }
                 show_closed(&mut self.app, &self.closed, now)?;
             }
             decrypt::Ended::Unlocked { user, still: Err(decrypt::NotOpened::Refused { how, at }) } => {
@@ -2819,6 +2864,8 @@ impl Pages<'_> {
                 self.app.unlock_failed(NotUnlocked::Failed(why), now);
             }
         }
+        // A wrong code is not kept: the next success carries its own.
+        self.unlock_code = None;
         // Screenshots taken while internal storage was closed go into
         // the gallery's once it opens.
         if self.app.state.place_open(Place::Storage)
@@ -2838,6 +2885,51 @@ impl Pages<'_> {
                     self.pending = Some(wanted);
                 }
                 _ => self.installer = Some(install_asked(self.programs, &self.app, wanted)?),
+            }
+        }
+        Ok(())
+    }
+
+    /// Service the unlock requests an FTP login sent to the main loop. Only
+    /// one runs at a time, on the same decryptor the pages use; while it is
+    /// busy, further logins wait for their turn on the FTP threads.
+    fn ftp_told(&mut self, now: u64) -> Result<()> {
+        // Keep a newly spent closed try at once, so a recovery that restarts
+        // while FTP is on still remembers the two-try limit.
+        if let Some(service) = &self.ftp {
+            let spent = service.bridge.gate.lock().expect("the FTP gate is not poisoned").failures();
+            if spent != self.ftp_saved_failures {
+                ftp::save_failures(spent)?;
+                self.ftp_saved_failures = spent;
+            }
+        }
+        // A mode armed while the WLAN was down starts the server as soon
+        // as an address is there. ftp() leaves it alone while offline.
+        let mode = self.app.state.ftp;
+        if self.ftp.is_none() && mode.on() && self.app.state.online() {
+            self.ftp(mode, now)?;
+        }
+        let Some(service) = self.ftp.as_mut() else { return Ok(()) };
+        if self.ftp_pending.is_some() || self.decryptor.is_some() {
+            return Ok(());
+        }
+        let next = service.requests.try_recv().ok();
+        let Some(verify) = next else { return Ok(()) };
+        skyward_sys::kmsg(&format!("FTP is trying a password as an unlock (asked at {})", verify.at))?;
+        let user = self.closed.first().map_or(0, |c| c.user);
+        match Decryptor::start(decrypt::Job::Unlock {
+            closed: self.closed.clone(),
+            user,
+            credential: verify.password,
+        }) {
+            Ok(decryptor) => {
+                self.decryptor = Some(decryptor);
+                self.ftp_pending = Some(verify.reply);
+            }
+            Err(e) => {
+                skyward_sys::kmsg(&format!("FTP could not start the unlock: {e:#}"))?;
+                let _ = verify.reply.send(false);
+                self.app.report(&format!("{e:#}"), now);
             }
         }
         Ok(())
@@ -3042,7 +3134,9 @@ impl Pages<'_> {
             }
             Effect::Unlock { user, code } => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
-                let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
+                let bytes = code.into_bytes();
+                self.unlock_code = Some(bytes.clone());
+                let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: bytes };
                 self.decryptor = Some(Decryptor::start(job)?);
             }
             Effect::ReadDir(folder) => list(&mut self.app, folder)?,
@@ -3230,6 +3324,7 @@ impl Pages<'_> {
             }
             Effect::EnterRecovery => self.enter_recovery()?,
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
+            Effect::Ftp(mode) => self.ftp(mode, now)?,
             Effect::Adb(on) => self.adb(on)?,
         }
         Ok(Vec::new())
@@ -3631,6 +3726,59 @@ impl Pages<'_> {
                 }
             }
             (on, t) => unreachable!("the switch turned file transfer {on} while it was {}", t.is_some()),
+        }
+        Ok(())
+    }
+
+    /// Turn the network file server off, or on with the chosen protocol.
+    /// The password is judged by the gate: two tries while the data is
+    /// closed, then the unlock's own password once it is open; for data
+    /// that needs no screen lock a random password is made and shown.
+    /// Tries spent while closed are kept across a restart.
+    fn ftp(&mut self, mode: FtpMode, now: u64) -> Result<()> {
+        let on = mode.on();
+        // Arming before the WLAN is up only marks the choice: the server
+        // starts from ftp_told once an address is there.
+        if on && !self.app.state.online() {
+            skyward_sys::kmsg("Network file transfer is armed until the WLAN is connected")?;
+            return Ok(());
+        }
+        match (on, self.ftp.take()) {
+            (true, _) => {
+                let data_open = self.app.state.data == Data::Open;
+                match ftp::start(
+                    std::path::PathBuf::from(skyward_crypto::data::SDCARD),
+                    ftp::read_failures(),
+                    self.ftp_secret.clone(),
+                    mode,
+                    data_open,
+                ) {
+                    Ok((service, code)) => {
+                        let addr = service.server.local_addr();
+                        let name = if mode == FtpMode::Sftp { "SFTP" } else { "FTP" };
+                        skyward_sys::kmsg(&format!("{name} is on at {addr}"))?;
+                        self.app.state.ftp_code = code;
+                        self.ftp = Some(service);
+                    }
+                    Err(e) => {
+                        skyward_sys::kmsg(&format!("Network file transfer did not start: {e:#}"))?;
+                        self.app.report(&format!("{e:#}"), now);
+                        self.app.state.ftp = FtpMode::Off;
+                        self.app.state.ftp_code = None;
+                    }
+                }
+            }
+            (false, Some(service)) => {
+                ftp::save_failures(service.bridge.gate.lock().expect("the FTP gate is not poisoned").failures())?;
+                service.bridge.close();
+                service.server.stop();
+                self.app.state.ftp_code = None;
+                skyward_sys::kmsg("Network file transfer is off")?;
+            }
+            (false, None) => {
+                self.app.state.ftp_code = None;
+                skyward_sys::kmsg("Network file transfer is off")?;
+            }
         }
         Ok(())
     }

@@ -14,6 +14,8 @@ mod decrypt;
 #[cfg(target_os = "android")]
 mod filework;
 #[cfg(target_os = "android")]
+mod ftp;
+#[cfg(target_os = "android")]
 mod handover;
 #[cfg(target_os = "android")]
 mod logd;
