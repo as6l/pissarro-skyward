@@ -343,7 +343,10 @@ jobs:
           skip-decompress: true
       - name: Sum the downloads
         working-directory: images
-        run: sha256sum -- *.zip skyward-test.apk > SHA256SUMS
+        run: |
+          # The APK artifact arrives as a zip wrapper holding skyward-test.apk.
+          unzip -o skyward-test-apk-"$GITHUB_REF_NAME".zip skyward-test.apk
+          sha256sum -- *.zip skyward-test.apk > SHA256SUMS
       # Each zip shows on the release as the phone it is for, its model and
       # then its codename, which is how people look for theirs; a device
       # whose zip is missing stops the release. The installable UI test app
