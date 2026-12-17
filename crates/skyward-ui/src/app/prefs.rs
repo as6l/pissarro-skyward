@@ -5,6 +5,29 @@ use super::*;
 use anyhow::{Context, Result};
 use jiff::tz::TimeZone;
 
+/// How a computer on the network is offered files: not at all, safely
+/// over SFTP, or as plain FTP. Kept as a preference, so it survives a
+/// restart of the recovery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FtpMode {
+    /// No network file service.
+    #[default]
+    Off,
+    /// Serve files over SSH file transfer.
+    Sftp,
+    /// Serve files over plain FTP.
+    Ftp,
+}
+
+impl FtpMode {
+    pub const ALL: [FtpMode; 3] = [FtpMode::Off, FtpMode::Sftp, FtpMode::Ftp];
+
+    /// Whether a network file service is on at all.
+    pub fn on(self) -> bool {
+        self != FtpMode::Off
+    }
+}
+
 /// The settings' sliders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slider {
@@ -18,6 +41,8 @@ pub enum Switch {
     Vibrate,
     /// Offer internal storage to a computer over USB.
     FileTransfer,
+    /// Offer files to a computer on the network over FTP.
+    Ftp,
     /// Give a computer a root shell over adb.
     Adb,
     /// Use the phone's system font instead of the bundled one.

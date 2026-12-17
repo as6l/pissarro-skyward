@@ -70,6 +70,18 @@ impl App {
                 self.state.follow_system_zone.toggle();
                 self.refresh();
             }
+            // The network file service is a choice of off, SFTP or FTP,
+            // opened as a list over the settings page.
+            Action::ChooseFtpMode => {
+                self.state.ftp_choosing = true;
+                self.refresh();
+            }
+            Action::PickFtpMode(mode) => {
+                self.state.ftp_choosing = false;
+                self.state.ftp = mode;
+                self.refresh();
+                return vec![Effect::Ftp(mode)];
+            }
             Action::Toggle(switch) => {
                 let on = match switch {
                     Switch::Vibrate => &mut self.state.vibrate,
@@ -83,6 +95,7 @@ impl App {
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
+                    Switch::Ftp => unreachable!("FTP is a choice, not a switch"),
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
@@ -582,7 +595,12 @@ impl App {
             // on it the finger is puts its cursor, as the touch is read.
             Action::Caret => {}
             Action::CloseChoices => {
-                self.state.adding.as_mut().expect("the protections open on the page that adds a network").choosing = false;
+                if self.state.ftp_choosing {
+                    self.state.ftp_choosing = false;
+                }
+                if let Some(adding) = self.state.adding.as_mut() {
+                    adding.choosing = false;
+                }
                 self.refresh();
             }
             // Asking takes a network, which the WLAN page joins.

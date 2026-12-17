@@ -52,6 +52,14 @@ pub struct State {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// How a computer on the network is offered files: not at all, safely
+    /// over SFTP, or as plain FTP.
+    pub ftp: FtpMode,
+    /// The list choosing that mode is open over the settings page.
+    pub ftp_choosing: bool,
+    /// The random password made for a data partition with no screen lock,
+    /// shown in the settings note so a client can log in.
+    pub ftp_code: Option<String>,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
     /// The pages use the phone's system font instead of the bundled one;
@@ -300,6 +308,9 @@ impl Default for State {
             vibrate: true,
             vibration: SLIDER_START,
             file_transfer: true,
+            ftp: FtpMode::Off,
+            ftp_choosing: false,
+            ftp_code: None,
             adb: true,
             system_font: false,
             reboot: 0,

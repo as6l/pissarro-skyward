@@ -15,7 +15,7 @@ use crate::geom::Rect;
 use crate::glow::{self, GlowClock};
 use crate::lang::{same, Lang, Text};
 use crate::line::Line;
-use crate::motion::{self, Spring};
+use crate::motion::{self, Spring, Swing};
 use crate::pages::{self, Band, Ctx};
 use crate::sprite::{Blurs, Sprite};
 use crate::search;
@@ -450,6 +450,10 @@ pub enum Action {
     PickSecurity(Security),
     /// Close the list open over the page, choosing nothing.
     CloseChoices,
+    /// Open the choice of how a computer on the network is offered files.
+    ChooseFtpMode,
+    /// Take this mode for network file transfer, and close the list.
+    PickFtpMode(FtpMode),
     /// Ask the update server for the newest system.
     CheckUpdate,
     /// Download the newest system's full package, or carry on downloading
@@ -523,6 +527,8 @@ pub enum Effect {
     Screenshot { storage: bool },
     /// Offer internal storage to a computer over USB, or stop.
     FileTransfer(bool),
+    /// Offer files to a computer on the network over SFTP or FTP, or stop.
+    Ftp(FtpMode),
     /// Give a computer connected over USB a root shell over adb, or stop.
     Adb(bool),
     /// Start receiving a package over USB.
@@ -712,6 +718,25 @@ pub enum Effect {
     Merge,
 }
 
+/// The animation of one switch's knob, from a tap or a drag that has just
+/// ended. Only one knob moves at a time. `action` names the switch, `right`
+/// and `cy` are where its track sits on the page, and `from`/`to` bound the
+/// slide: `pos` may sit past either end while a spring overshoots. `scale`
+/// grows the knob while the finger holds it. It is drawn over the page, so
+/// it survives the frame being rebuilt when the switch is toggled.
+#[derive(Clone, Copy)]
+pub(super) struct SwitchMotion {
+    pub action: Action,
+    pub right: f32,
+    pub cy: f32,
+    pub from: f32,
+    pub to: f32,
+    pub pos: f32,
+    pub spring: Option<Swing>,
+    pub scale: f32,
+    pub scale_spring: Option<Swing>,
+}
+
 enum Drag {
     Idle,
     /// Finger down and not yet past the touch slop. `edge` is set when the
@@ -728,6 +753,10 @@ enum Drag {
     /// threshold, lifting goes back.
     Edge { start: f32, from_left: bool, armed: bool, x: f32, cy: f32 },
     Slider(Slider, Rect),
+    /// Dragging a switch's knob: the switch, the knob's track, and how far
+    /// the finger took hold from the knob's centre. While held, `pos` in the
+    /// switch motion follows the finger; letting go springs it to an end.
+    SwitchKnob { motion: SwitchMotion, left: f32, travel: f32, grab: f32 },
     Confirm { which: Confirm, track: Rect, grab: f32 },
     /// Scrolling a terminal's screen back through what the shell wrote, or
     /// the editor's text, `carry` being the part of a row not yet scrolled.
@@ -859,6 +888,10 @@ const QUICK_TAP_MS: u64 = 64;
 const OPEN_PERIOD: f32 = 0.37;
 const OPEN_SPEED: f32 = 2.94;
 const BACK_PERIOD: f32 = 0.393;
+/// A popup rising out of its anchor: Miuix's `FractionAnimationSpec`
+/// (`dampingRatio = 0.82`, `stiffness = 362.5`) as a period and damping.
+const MENU_PERIOD: f32 = std::f32::consts::TAU / 19.0397;
+const MENU_DAMPING: f32 = 0.82;
 /// While a page in front covers it wholly, the page behind stands this far
 /// left, in screen widths, darkened this much.
 const BEHIND_SHIFT: f32 = 0.25;
@@ -1345,6 +1378,15 @@ pub struct App {
     /// The back cue shrinking away after a swipe that did not go back:
     /// its edge, where it sits, and its depth.
     cue: Option<(bool, f32, Spring)>,
+    /// A switch's knob travelling to the end it was tapped or dragged to,
+    /// drawn over the page so it animates even as the page is rebuilt.
+    switch_motion: Option<SwitchMotion>,
+    /// How far a menu open over the page has risen: its scale and alpha
+    /// springing up as it appears, so the card grows out of its anchor.
+    menu_rise: Option<(Swing, f32)>,
+    /// Whether a menu was showing at the last tick, so opening one starts
+    /// its rise only once.
+    menu_was_open: bool,
     title: Fade,
     bar: Fade,
     /// A page was put up, or the file manager's folder changed: once it is
@@ -1474,6 +1516,9 @@ impl App {
             pull: 0.0,
             bounce: None,
             cue: None,
+            switch_motion: None,
+            menu_rise: None,
+            menu_was_open: false,
             title: title_fade(hero),
             bar: bar_fade(hero),
             snap: false,
@@ -1632,6 +1677,8 @@ impl App {
                 || self.seek.is_some()
                 || sliding
                 || self.cue.is_some()
+                || self.switch_motion.as_ref().is_some_and(|m| m.spring.is_some_and(|s| !s.at(now).1) || m.scale_spring.is_some_and(|s| !s.at(now).1))
+                || self.menu_rise.as_ref().is_some_and(|(s, _)| !s.at(now).1)
                 || self.title.moving(now)
                 || self.bar.moving(now)
                 || self.morph.is_some()
@@ -1810,6 +1857,40 @@ impl App {
                 self.scroll_rows(rows - scrolled);
             }
             self.glide = if done { None } else { Some((glide, pitch, rows)) };
+        }
+        // A switch's knob and a menu's rise settle on their own. Once both
+        // springs are done the knob is gone and the page shows its switch
+        // from state, and the menu lies flat.
+        if let Some(m) = &mut self.switch_motion {
+            let pos_done = m.spring.is_none_or(|s| {
+                let (x, done) = s.at(now);
+                m.pos = x;
+                done
+            });
+            let scale_done = m.scale_spring.is_none_or(|s| {
+                let (x, done) = s.at(now);
+                m.scale = x;
+                done
+            });
+            if pos_done && scale_done {
+                self.switch_motion = None;
+            }
+        }
+        // A list just opened grows out of its anchor as Miuix's popup does:
+        // the same spring takes its scale and its opacity 0 → 1.
+        let open = self.menu_open();
+        if open && !self.menu_was_open {
+            self.menu_rise = Some((Swing::new(now, 0.0, 0.0, 1.0, MENU_PERIOD, MENU_DAMPING), 0.0));
+            self.dirty = true;
+        }
+        self.menu_was_open = open;
+        if let Some((s, _)) = self.menu_rise {
+            let (level, done) = s.at(now);
+            self.menu_rise = Some((s, level));
+            if done {
+                self.menu_rise = None;
+            }
+            self.dirty = true;
         }
         // The power key held on a swipe-to-confirm control slides its knob.
         if let Some((_, Press::Slide { which, track, at })) = self.button {

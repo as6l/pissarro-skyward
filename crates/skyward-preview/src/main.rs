@@ -14,10 +14,10 @@ use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Bands, Joined, Link, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Named, Other, Overview, Who};
 use skyward_ui::app::{
-    Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
+    Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd, FtpMode,
     DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd,
     Keep, Key, Keys, LeftOut, LeftOutWhy, LogSources, Missing, MountFailure, MountRow, Naming, Part, PartKind, PartStop, Pick, Place, Region, Screen,
-    SkywardEnd, SkywardJob, SkywardStage, Source, State,
+    SkywardEnd, SkywardJob, SkywardStage, Source, State, Switch,
     SystemChoice, SystemsWork, Target, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, TARGETS, listed,
 };
 use skyward_ui::app::NotUnlocked;
@@ -643,7 +643,7 @@ fn main() -> Result<()> {
     let adding = |app: &mut App, name: &str, security: Security, field: Field, choosing: bool| {
         app.state.adding = Some(Adding { name: name.into(), security, field, choosing });
     };
-    let pages: [PageShot; 236] = [
+    let pages: [PageShot; 240] = [
         ("11-install-light-locked", Screen::Install, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
         }),
@@ -1190,6 +1190,29 @@ fn main() -> Result<()> {
         ("235-settings-dark-usb-off", Screen::Settings, true, &|app| {
             app.state.adb = false;
             app.state.file_transfer = false;
+        }),
+        // FTP armed before the WLAN is up says it will start on connect;
+        // once up it shows the address, with the lock note only where the
+        // data needs a screen lock.
+        ("237-settings-light-ftp-armed", Screen::Settings, false, &|app| {
+            app.state.ftp = FtpMode::Ftp;
+            app.state.wlan = Some(Wlan::default());
+        }),
+        ("238-settings-light-ftp-on-locked", Screen::Settings, false, &|app| {
+            app.state.ftp = FtpMode::Ftp;
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
+        }),
+        ("239-settings-light-ftp-on-open", Screen::Settings, false, &|app| {
+            app.state.ftp = FtpMode::Ftp;
+            app.state.wlan = Some(joined(Joining::Connected(router_link())));
+            app.state.data = Data::Open;
+            app.state.ftp_code = Some("482913".into());
+        }),
+        // The mode picker over the settings card, the SFTP choice taken.
+        ("240-settings-light-ftp-choices", Screen::Settings, false, &|app| {
+            app.state.ftp = FtpMode::Sftp;
+            app.state.ftp_choosing = true;
         }),
         ("236-installing-light-sideload-switching-adb-off", Screen::Home, false, &|app| {
             app.state.adb = false;
@@ -1945,6 +1968,71 @@ fn main() -> Result<()> {
         let mut c = Canvas::new(w, h);
         app.compose(&mut c, &fonts, &info, CLOCK, now);
         let path = out.join(format!("{name}.png"));
+        write_png(&path, &c)?;
+        println!("wrote {}", path.display());
+    }
+
+    // Switch knobs and a popup caught partway through their motion: a knob
+    // held under a finger, one flung to the other end, and a list rising.
+    let switch_action = Action::Toggle(Switch::Vibrate);
+    // Where the knob's centre sits on the settings page, in screen coords.
+    let knob = |app: &mut App, f: &Fonts| {
+        let m = app.theme().m;
+        let row = app.frame(f, &info).hits.iter().find(|h| h.action == switch_action).expect("the vibration switch").rect;
+        let right = row.x + row.w - m.inner;
+        let left = right - m.switch_w;
+        let pos = if app.state.vibrate { 1.0 } else { 0.0 };
+        // The settings page opens at the top, so page and screen y agree.
+        (widgets::switch_knob_x(left, right, m.switch_h, pos), row.centre().1, (m.switch_w - m.switch_h).max(1.0))
+    };
+    // A knob held under the finger, pulled toward the middle and grown.
+    {
+        let mut app = opened(Screen::Settings, w, h, ppd);
+        app.state.dark = false;
+        app.frame(&fonts, &info);
+        app.tick(0);
+        let (kx, ky, travel) = knob(&mut app, &fonts);
+        app.touch(Touch::Down(0, kx, ky), &fonts, 100);
+        app.touch(Touch::Move(0, kx - travel * 0.45, ky), &fonts, 160);
+        app.tick(160);
+        let mut c = Canvas::new(w, h);
+        app.compose(&mut c, &fonts, &info, CLOCK, 160);
+        let path = out.join("276-switch-knob-held-light.png");
+        write_png(&path, &c)?;
+        println!("wrote {}", path.display());
+    }
+    // A knob mid-flight after a tap, its track colour following it.
+    {
+        let mut app = opened(Screen::Settings, w, h, ppd);
+        app.state.dark = true;
+        app.frame(&fonts, &info);
+        app.tick(0);
+        let now = tap_on(&mut app, &fonts, &info, switch_action, 100);
+        for ms in (100..now + 45).step_by(16) {
+            app.tick(ms);
+        }
+        let at = now + 45;
+        app.tick(at);
+        let mut c = Canvas::new(w, h);
+        app.compose(&mut c, &fonts, &info, CLOCK, at);
+        let path = out.join("277-switch-knob-travelling-dark.png");
+        write_png(&path, &c)?;
+        println!("wrote {}", path.display());
+    }
+    // A folder menu partway out of its anchor.
+    {
+        let mut app = opened(Screen::Files, w, h, ppd);
+        app.state.folder_menu = true;
+        app.set_files("/sdcard/Download".into(), Ok(sample_download()), LISTED);
+        app.frame(&fonts, &info);
+        app.tick(0);
+        for ms in (0..90).step_by(16) {
+            app.tick(ms);
+        }
+        app.tick(90);
+        let mut c = Canvas::new(w, h);
+        app.compose(&mut c, &fonts, &info, CLOCK, 90);
+        let path = out.join("278-menu-rising-light.png");
         write_png(&path, &c)?;
         println!("wrote {}", path.display());
     }

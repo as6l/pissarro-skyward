@@ -5,7 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::app::{Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
+use crate::app::{FtpMode, Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ pub struct Settings {
     pub vibration: f32,
     /// A computer connected over USB is offered internal storage.
     pub file_transfer: bool,
+    /// How a computer on the network is offered files: off, SFTP or FTP.
+    pub ftp: FtpMode,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
     /// The pages use the phone's system font instead of the bundled one.
@@ -145,6 +147,7 @@ impl Settings {
             vibrate: state.vibrate,
             vibration: state.vibration,
             file_transfer: state.file_transfer,
+            ftp: state.ftp,
             adb: state.adb,
             system_font: state.system_font,
             wlan: state.wlan_on,
@@ -210,6 +213,7 @@ impl Settings {
             state.vibration = self.vibration;
         }
         state.file_transfer = self.file_transfer;
+        state.ftp = self.ftp;
         state.adb = self.adb;
         state.system_font = self.system_font;
         state.wlan_on = self.wlan;

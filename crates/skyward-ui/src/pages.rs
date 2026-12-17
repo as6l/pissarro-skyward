@@ -1,6 +1,6 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
+    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, FtpMode, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
     Menu, Missing, Part, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
@@ -424,25 +424,61 @@ pub fn settings(cx: &Ctx) -> Frame {
         out.push(Hit { rect: r, action: Action::Toggle(Switch::Vibrate) });
     }
     y = widgets::section(&mut c, t, f, vibration.bottom, l.pick(texts::settings::GENERAL));
+    // The system font is one of the general settings, not a card on its own.
     let general = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::LANGUAGE)).icon(BLUE, Icon::Globe).trail(Trail::Value(l.name())),
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
+        Row::new(l.pick(texts::settings::SYSTEM_FONT)).icon(SLATE, Icon::Log).trail(Trail::Switch(s.system_font)),
     ]);
-    out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
-    let font = widgets::list(&mut c, t, f, general.bottom + t.m.card_gap, &[Row::new(l.pick(texts::settings::SYSTEM_FONT)).icon(SLATE, Icon::Log).trail(Trail::Switch(s.system_font))]);
-    out.extend(hits(&font.rows, &[Action::Toggle(Switch::SystemFont)]));
-    y = widgets::footnote(&mut c, t, f, font.bottom, l.pick(texts::settings::SYSTEM_FONT_NOTE));
-    y = widgets::section(&mut c, t, f, y, "USB");
-    let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
-    out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
-    y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
-    let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
-    out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
-    y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
+    out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone), Action::Toggle(Switch::SystemFont)]));
+    y = widgets::footnote(&mut c, t, f, general.bottom, l.pick(texts::settings::SYSTEM_FONT_NOTE));
+    // File transfer over USB and over the network, in one card. The remote
+    // service is a choice of off, SFTP or FTP. Off says nothing; armed
+    // before the WLAN is up it says it will start once the WLAN connects;
+    // once up, the note gives the address and the password — a made-up one
+    // when the data needs no screen lock, otherwise that screen lock.
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::FILE_TRANSFER));
+    let mode_name = |mode: FtpMode| match mode {
+        FtpMode::Off => l.pick(texts::settings::FTP_OFF),
+        FtpMode::Sftp => l.pick(texts::settings::FTP_SFTP),
+        FtpMode::Ftp => l.pick(texts::settings::FTP_FTP),
+    };
+    let ftp_note: String = if !s.ftp.on() {
+        String::new()
+    } else if !s.online() {
+        l.pick(texts::settings::FTP_NEEDS_WLAN).to_string()
+    } else {
+        let ip = s
+            .wlan
+            .as_ref()
+            .and_then(|w| w.joined.as_ref())
+            .map(|j| match &j.stage { Joining::Connected(link) => link.address.to_string(), _ => String::new() })
+            .filter(|a| !a.is_empty())
+            .unwrap_or_default();
+        let mut note = texts::settings::ftp_at(l, if ip.is_empty() { "0.0.0.0" } else { &ip });
+        if let Some(code) = s.ftp_code.as_deref() {
+            note.push_str(&texts::settings::ftp_code(l, code));
+        } else if s.data != Data::Open {
+            note.push_str(l.pick(texts::settings::FTP_PASSWORD_SUFFIX));
+        }
+        note
+    };
+    let transfer = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::settings::USB)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer)),
+        Row::new(l.pick(texts::settings::FTP)).icon(BLUE, Icon::Globe).subtitle(&ftp_note).trail(Trail::Choice(mode_name(s.ftp))),
+    ]);
+    out.extend(hits(&transfer.rows, &[Action::Toggle(Switch::FileTransfer), Action::ChooseFtpMode]));
+    y = widgets::footnote(&mut c, t, f, transfer.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
+    // adb belongs with the other debugging tools, not with file transfer.
+    // Terminal and adb share one card, terminal first; adb's note sits below.
     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
-    let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
-    out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
-    y = widgets::section(&mut c, t, f, debug.bottom, l.pick(texts::settings::ABOUT));
+    let debug = widgets::list(&mut c, t, f, y, &[
+        Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
+        Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb)),
+    ]);
+    out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal), Action::Toggle(Switch::Adb)]));
+    y = widgets::footnote(&mut c, t, f, debug.bottom, l.pick(texts::settings::ADB_NOTE));
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::ABOUT));
     let mut rows = vec![Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(VERSION))];
     let mut opens = vec![Action::Open(Screen::About)];
     if s.offers(Screen::SkywardUpdate) {
@@ -455,6 +491,23 @@ pub fn settings(cx: &Ctx) -> Frame {
     }
     let about = widgets::list(&mut c, t, f, y, &rows);
     out.extend(hits(&about.rows, &opens));
+
+    // The choice of remote transfer mode, open over the page from the FTP
+    // row. A touch off the list closes it; each name takes that mode.
+    if s.ftp_choosing {
+        out.clear();
+        out.push(Hit { rect: Rect::new(0.0, 0.0, t.m.w as f32, t.m.h as f32), action: Action::CloseChoices });
+        let names = [
+            l.pick(texts::settings::FTP_OFF),
+            l.pick(texts::settings::FTP_SFTP),
+            l.pick(texts::settings::FTP_FTP),
+        ];
+        let chosen = FtpMode::ALL.iter().position(|&m| m == s.ftp);
+        let held = FtpMode::ALL.iter().position(|&m| s.held.contains(&Action::PickFtpMode(m)));
+        let list = widgets::choices(&mut c, t, f, transfer.rows[1], &names, chosen, held);
+        out.extend(hits(&list, &FtpMode::ALL.map(Action::PickFtpMode)));
+    }
+
     Frame::new(t, fit(c, t, about.bottom), out, l.pick(texts::page::SETTINGS), top)
 }
 
