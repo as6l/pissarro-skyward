@@ -287,8 +287,10 @@ jobs:
       # Gradle needs. The wrapper fetches Gradle itself.
       - name: Install the Android SDK pieces Gradle needs
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;36.0.0"
+          sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+          sdkmanager=$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -1)
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-35" "build-tools;36.0.0"
       - name: Set up JDK 17 for Gradle
         uses: actions/setup-java@v4
         with:
@@ -296,10 +298,10 @@ jobs:
           java-version: '17'
       # The real Skyward UI, cross-compiled to a JNI library for arm64.
       - name: Build the native Skyward library
-        working-directory: tools/skyward-test/rust
+        working-directory: test-app/rust
         run: cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked
       - name: Package and sign the APK
-        working-directory: tools/skyward-test
+        working-directory: test-app
         run: |
           sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
           ./gradlew --no-daemon assembleRelease
@@ -317,7 +319,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: skyward-test-apk-${{ github.ref_name }}
-          path: tools/skyward-test/skyward-test.apk
+          path: test-app/skyward-test.apk
           if-no-files-found: error
           retention-days: 7
 
