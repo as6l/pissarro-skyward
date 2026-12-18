@@ -13,6 +13,7 @@
 
 pub mod gate;
 pub mod sftp;
+pub mod unftp;
 
 use anyhow::{Context, Result};
 

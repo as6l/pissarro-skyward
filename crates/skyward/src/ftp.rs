@@ -151,7 +151,7 @@ pub fn now_ms() -> u64 {
 
 /// The protocol serving files, plain FTP on port 21 or SFTP on port 22.
 pub enum Listener {
-    Ftp(skyward_ftp::Server),
+    Ftp(skyward_ftp::unftp::Server),
     Sftp(skyward_ftp::sftp::Server),
 }
 
@@ -209,8 +209,15 @@ pub fn start(
     }
 
     let server = match mode {
+        // SFTP keeps the shared root handed to `start`.
         skyward_ui::app::FtpMode::Sftp => Listener::Sftp(skyward_ftp::sftp::Server::start("0.0.0.0:22".parse().expect("port 22"), auth)?),
-        _ => Listener::Ftp(skyward_ftp::Server::start("0.0.0.0:21".parse().expect("port 21"), auth)?),
+        // Plain FTP serves the whole filesystem from `/`, so a computer can
+        // reach anything the recovery can see; libunftp handles the protocol.
+        _ => Listener::Ftp(skyward_ftp::unftp::Server::start(
+            "0.0.0.0:21".parse().expect("port 21"),
+            PathBuf::from("/"),
+            auth,
+        )?),
     };
     Ok((Service { server, bridge, requests }, code))
 }
