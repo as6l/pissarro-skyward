@@ -7,6 +7,9 @@ use super::*;
 /// opened.
 pub const DATA_OPENING: Text = texts::toast::DATA_OPENING;
 
+/// What network file transfer is told when the data is not decrypted yet.
+pub const FTP_NEEDS_DECRYPT: Text = texts::toast::OPEN_DATA_FIRST;
+
 /// What work on the data partition is told once it has been erased whole.
 pub const DATA_ERASED: Text = texts::data::ERASED;
 

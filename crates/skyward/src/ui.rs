@@ -41,7 +41,7 @@ use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, FtpMode, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
-    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
+    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, FTP_NEEDS_DECRYPT, INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::{Keeper, Kept};
@@ -3745,7 +3745,22 @@ impl Pages<'_> {
         }
         match (on, self.ftp.take()) {
             (true, _) => {
-                let data_open = self.app.state.data == Data::Open;
+                // Network file transfer only serves the data partition once
+                // it is decrypted. Before that there is nothing to hand out,
+                // and asking for the screen lock would send every login down
+                // the KeyMint/TEE unlock path this self-contained recovery
+                // does not carry, so no password could ever open the gate.
+                if !matches!(self.app.state.data, Data::Open | Data::Locked { .. }) {
+                    self.app.state.ftp = FtpMode::Off;
+                    self.app.state.ftp_code = None;
+                    self.app.report(self.app.state.lang.pick(FTP_NEEDS_DECRYPT), now);
+                    skyward_sys::kmsg("Network file transfer needs the data partition decrypted first")?;
+                    return Ok(());
+                }
+                // The data is decrypted, so serve with a fresh six-digit code
+                // compared locally. The pages show the code; no secure world
+                // is needed and every login no longer ends in 530.
+                let data_open = true;
                 match ftp::start(
                     std::path::PathBuf::from(skyward_crypto::data::SDCARD),
                     ftp::read_failures(),
