@@ -1936,10 +1936,28 @@ const CHOICES_SHADOW: f32 = 10.7;
 /// while a finger holds it. Returns each choice's rect.
 #[allow(clippy::too_many_arguments)]
 pub fn choices(c: &mut Canvas, t: &Theme, f: &Fonts, row: Rect, names: &[&str], chosen: Option<usize>, held: Option<usize>) -> Vec<Rect> {
+    choices_up_to(c, t, f, row, names, chosen, held, t.m.h as f32)
+}
+
+/// [`choices`] on a page whose content reaches `page_bottom` in page
+/// coordinates: the list is kept inside the page rather than inside one
+/// screen, so a row scrolled down a long page opens its list under it
+/// where it lies instead of at the top of the page.
+#[allow(clippy::too_many_arguments)]
+pub fn choices_up_to(
+    c: &mut Canvas,
+    t: &Theme,
+    f: &Fonts,
+    row: Rect,
+    names: &[&str],
+    chosen: Option<usize>,
+    held: Option<usize>,
+    page_bottom: f32,
+) -> Vec<Rect> {
     let m = &t.m;
     let w = m.dp(CHOICES_W);
     // A list too long to open there opens as much higher as it takes.
-    let lowest = m.h as f32 - m.margin - choices_height(t, names.len());
+    let lowest = page_bottom - m.margin - choices_height(t, names.len());
     let (x, y) = (row.x + row.w - m.dp(CHOICES_RIGHT) - w, (row.y + m.dp(CHOICES_DROP)).min(lowest));
     let choices: Vec<Choice> = names.iter().enumerate().map(|(i, name)| if chosen == Some(i) { Choice::new(name).mark(Mark::Tick) } else { Choice::new(name) }).collect();
     choice_card(c, t, f, Rect::new(x, y, w, choices_height(t, names.len())), &choices, held)
@@ -3586,6 +3604,27 @@ mod tests {
         let centre = ((tick.0 + tick.2) / 2.0, (tick.1 + tick.3) / 2.0);
         assert!((centre.0 - 1021.4).abs() <= 1.5 && (centre.1 - 755.9).abs() <= 1.5, "the tick centred where the stock one is: {centre:?}");
         assert!((tick.2 - tick.0 - 37.0).abs() <= 2.0 && (tick.3 - tick.1 - 30.0).abs() <= 2.0, "and as big: {tick:?}");
+    }
+
+    #[test]
+    fn a_list_open_from_a_row_down_a_long_page_stays_under_it() {
+        // A row a screen down a page stays where it lies on that page, not
+        // held to one screen's height: its list opens under the row.
+        let t = Theme::light(1200, 2608, 3.0);
+        let f = crate::font::bundled();
+        let mut c = Canvas::filled(1200, 2608 * 2, t.pal.bg);
+        let row = Rect::new(36.0, 3400.0, 1128.0, 176.0);
+        let page_bottom = 4400.0;
+        let list = choices_up_to(&mut c, &t, &f, row, &["关闭", "SFTP", "FTP"], Some(1), None, page_bottom);
+        let top = list[0].y - t.m.dp(CHOICES_PAD);
+        assert!((top - (row.y + t.m.dp(CHOICES_DROP))).abs() <= 0.5, "opens under its row: {top}");
+        let bottom = list[2].y + list[2].h + t.m.dp(CHOICES_PAD);
+        assert!(bottom <= page_bottom, "kept within the page: {bottom}");
+        // And one too long for what is under it opens higher, inside the page.
+        let many = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"];
+        let list = choices_up_to(&mut c, &t, &f, row, &many, None, None, page_bottom);
+        let bottom = list[many.len() - 1].y + list[many.len() - 1].h + t.m.dp(CHOICES_PAD);
+        assert!(bottom <= page_bottom + 0.5, "kept within the page: {bottom}");
     }
 
     #[test]

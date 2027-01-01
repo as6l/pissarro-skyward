@@ -506,7 +506,8 @@ pub fn settings(cx: &Ctx) -> Frame {
         ];
         let chosen = FtpMode::ALL.iter().position(|&m| m == s.ftp);
         let held = FtpMode::ALL.iter().position(|&m| s.held.contains(&Action::PickFtpMode(m)));
-        let list = widgets::choices(&mut c, t, f, transfer.rows[1], &names, chosen, held);
+        let page_bottom = fitted(t, about.bottom) as f32;
+        let list = widgets::choices_up_to(&mut c, t, f, transfer.rows[1], &names, chosen, held, page_bottom);
         out.extend(hits(&list, &FtpMode::ALL.map(Action::PickFtpMode)));
     }
 
