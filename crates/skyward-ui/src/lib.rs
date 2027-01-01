@@ -17,6 +17,7 @@ pub mod motion;
 pub mod pages;
 pub mod portrait;
 pub mod search;
+pub mod select;
 pub mod settings;
 pub mod slots;
 pub mod sprite;

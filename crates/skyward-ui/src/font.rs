@@ -142,23 +142,59 @@ impl Face {
         if let Some(ink) = self.known.borrow().glyphs.get(&key) {
             return ink.clone();
         }
-        let at = ab_glyph::point(qx as f32 / SUBPIXELS, qy as f32 / SUBPIXELS);
-        let s = self.scale_for(&g, scale);
-        let ink = self.font_of(&g)
-            .outline_glyph(g.id.with_scale_and_position(s, at))
-            .map(|og| {
-                let b = og.px_bounds();
-                let (w, h) = (b.width() as u32, b.height() as u32);
-                let mut cov = vec![0u8; (w * h) as usize];
-                og.draw(|gx, gy, c| cov[(gy * w + gx) as usize] = (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                Rc::new(Ink { x: b.min.x as i32, y: b.min.y as i32, w, h, cov })
-            });
+        let ink = self.ink_of_uncached(g, scale, qx, qy);
         let mut known = self.known.borrow_mut();
         if known.glyphs.len() >= GLYPHS_KEPT {
             known.glyphs.clear();
         }
         known.glyphs.insert(key, ink.clone());
         ink
+    }
+
+    /// [`Self::ink_of`] without what it keeps: the glyph's outline filled
+    /// into a box as wide and as tall as its ink, in whichever of the main
+    /// face and its fallbacks the glyph came from.
+    fn ink_of_uncached(&self, g: Glyph, scale: PxScale, qx: u8, qy: u8) -> Option<Rc<Ink>> {
+        let at = ab_glyph::point(qx as f32 / SUBPIXELS, qy as f32 / SUBPIXELS);
+        let font = self.font_of(&g);
+        let s = self.scale_for(&g, scale);
+        let outline = font.outline(g.id)?;
+        let factor = font.as_scaled(s).scale_factor();
+        let b = outline.px_bounds(factor, at);
+        let (w, h) = (b.width() as u32, b.height() as u32);
+        if w == 0 || h == 0 {
+            return Some(Rc::new(Ink { x: b.min.x as i32, y: b.min.y as i32, w, h, cov: Vec::new() }));
+        }
+        // ab_glyph's own `draw` rasterises into a box exactly as wide as the
+        // ink, and its rasterizer writes a pixel's coverage to the flat
+        // array by index: a line that reaches past the box's left edge, by
+        // a rounding of its position, has a negative column, and the index
+        // that comes to is the end of the row above rather than one to
+        // leave out. That row's end then carries coverage it never drew,
+        // which fills the glyph's whole box in for the quarter of a pixel
+        // where it happens. So the outline is filled here instead, into a
+        // box with spare columns on both sides for whatever reaches past
+        // either edge, and only the ink's own columns are kept.
+        const SPARE: usize = 2;
+        let span = w as usize + SPARE * 2;
+        let mut raster = ab_glyph_rasterizer::Rasterizer::new(span, h as usize);
+        let offset = at - b.min + ab_glyph::point(SPARE as f32, 0.0);
+        let up = |p: &ab_glyph::Point| ab_glyph::point(p.x * factor.horizontal, p.y * -factor.vertical) + offset;
+        for curve in &outline.curves {
+            match *curve {
+                ab_glyph::OutlineCurve::Line(p0, p1) => raster.draw_line(up(&p0), up(&p1)),
+                ab_glyph::OutlineCurve::Quad(p0, p1, p2) => raster.draw_quad(up(&p0), up(&p1), up(&p2)),
+                ab_glyph::OutlineCurve::Cubic(p0, p1, p2, p3) => raster.draw_cubic(up(&p0), up(&p1), up(&p2), up(&p3)),
+            }
+        }
+        let mut cov = vec![0u8; (w * h) as usize];
+        raster.for_each_pixel(|index, coverage| {
+            let (x, y) = (index % span, index / span);
+            if x >= SPARE && x < SPARE + w as usize {
+                cov[y * w as usize + (x - SPARE)] = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+        Some(Rc::new(Ink { x: b.min.x as i32, y: b.min.y as i32, w, h, cov }))
     }
 
     /// Kerning between two glyphs. Glyphs from different fonts do not kern

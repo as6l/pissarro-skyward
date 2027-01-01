@@ -61,6 +61,10 @@ enum Cmd {
         /// statically.
         #[arg(long)]
         system_init: PathBuf,
+        /// What the phone's C library asks of characters past ASCII,
+        /// skyward-icu built for the device.
+        #[arg(long)]
+        icu: PathBuf,
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
@@ -156,13 +160,13 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, add, out } => {
+        Cmd::Recovery { stock, binary, system_init, icu, config, font, mono, mono_license, add, out } => {
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             let size = partition_size(&stock, cfg.stock.as_ref().and_then(|s| s.partition_size))?;
             let mut img = Image::read(&stock)?;
             let format = Compression::of(img.ramdisk());
             let mut rd = Ramdisk::decode(img.ramdisk())?;
-            let files = Packed { binary: &binary, system_init: &system_init, config: &config, font: &font, mono: &mono, mono_license: &mono_license };
+            let files = Packed { binary: &binary, system_init: &system_init, icu: &icu, config: &config, font: &font, mono: &mono, mono_license: &mono_license };
             edit_ramdisk(&mut rd, &stock, &files, &add, &cfg.properties)?;
             img.set_ramdisk(rd.encode_as(format)?)?;
             let bytes = img.to_bytes()?;
@@ -375,6 +379,7 @@ impl Image {
 struct Packed<'a> {
     binary: &'a Path,
     system_init: &'a Path,
+    icu: &'a Path,
     config: &'a Path,
     font: &'a Path,
     mono: &'a Path,
@@ -422,6 +427,9 @@ fn edit_ramdisk(rd: &mut Ramdisk, stock: &Path, files: &Packed<'_>, add: &[Strin
         rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
     }
     rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+    if rd.find(paths::ICU).is_none() {
+        rd.add(paths::ICU, 0o644, read(files.icu)?)?;
+    }
     for extra in add {
         let (given, path) = extra.split_once('=').with_context(|| format!("{extra} is not NAME=PATH"))?;
         ensure!(given.starts_with('/') && !given.ends_with('/'), "{given} is not a file's path in the ramdisk");
